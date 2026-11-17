@@ -1,34 +1,52 @@
 from fastapi import FastAPI, HTTPException
 
-app = FastAPI(title = "CartFlow API")
+from database import get_connection
 
-products = [
-    {"id": 1, "name": "Keyboard", "price_cents": 5900, "stock":10},
-    {"id": 2, "name": "Mouse", "price_cents": 2500, "stock":15}
-]
+app = FastAPI(title="CartFlow API")
+
 
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
 
+
 @app.get("/products")
 def list_products():
+    with get_connection() as connection:
+        products = connection.execute(
+            "SELECT id, name, price_cents, stock FROM products ORDER BY id"
+        ).fetchall()
+
     return products
+
 
 @app.get("/products/{product_id}")
 def get_product(product_id: int):
-    for product in products:
-        if product["id"] == product_id:
-            return product
+    with get_connection() as connection:
+        product = connection.execute(
+            """
+            SELECT id, name, price_cents, stock
+            FROM products
+            WHERE id = %s
+            """,
+            (product_id,),
+        ).fetchone()
 
-    raise HTTPException(status_code = 404, detail="Product not found")
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
+
 
 @app.get("/products/{product_id}/stock")
 def get_stock(product_id: int):
-    for product in products:
-        if product["id"] == product_id:
-            return {
-                "product_id" : product["id"],
-                "stock" : product["stock"],
-            }
-    raise HTTPException(status_code=404, detail="Product not found")
+    with get_connection() as connection:
+        product = connection.execute(
+            "SELECT id AS product_id, stock FROM products WHERE id = %s",
+            (product_id,),
+        ).fetchone()
+
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    return product
