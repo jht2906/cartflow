@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import AnalyticsDashboard from './AnalyticsDashboard'
 
 type Product = {
   id: number
@@ -236,6 +237,7 @@ async function checkout() {
           </p>
         </section>
       )}
+      <AnalyticsDashboard />
     </main>
   )
 }
