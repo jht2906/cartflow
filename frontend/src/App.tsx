@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AnalyticsDashboard from './AnalyticsDashboard'
 
 type Product = {
@@ -16,9 +16,13 @@ function App() {
   const [checkingOut, setCheckingOut] = useState(false)
   const [checkoutError, setCheckoutError] = useState('')
   const [confirmation, setConfirmation] = useState<{
-          id: number
-          total_cents: number
-        } | null>(null)
+    id: number
+    total_cents: number
+  } | null>(null)
+  const checkoutAttempt = useRef<{
+    payload: string
+    key: string
+  } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -54,110 +58,126 @@ function App() {
   }, [])
 
   function addToCart(product: Product) {
-  setCart((current) => {
-    const quantity = current[product.id] ?? 0
+    setCart((current) => {
+      const quantity = current[product.id] ?? 0
 
-    if (quantity >= product.stock) {
-      return current
-    }
-
-    return {
-      ...current,
-      [product.id]: quantity + 1,
-    }
-  })
-}
-
-function removeFromCart(productId: number) {
-  setCart((current) => {
-    const updated = { ...current }
-    delete updated[productId]
-    return updated
-  })
-}
-
-const cartItems = products
-  .filter((product) => (cart[product.id] ?? 0) > 0)
-  .map((product) => ({
-    ...product,
-    quantity: cart[product.id],
-  }))
-
-const cartTotalCents = cartItems.reduce(
-  (total, item) => total + item.price_cents * item.quantity,
-  0,
-)
-
-async function checkout() {
-  if (cartItems.length === 0 || checkingOut) {
-    return
-  }
-
-  setCheckingOut(true)
-  setCheckoutError('')
-  setConfirmation(null)
-
-  try {
-    const response = await fetch('/api/orders', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        items: cartItems.map((item) => ({
-          product_id: item.id,
-          quantity: item.quantity,
-        })),
-      }),
-    })
-
-    if (!response.ok) {
-      const body = await response.json()
-
-      throw new Error(
-        typeof body.detail === 'string'
-          ? body.detail
-          : 'Could not place your order',
-      )
-    }
-
-    const order = await response.json()
-
-    setConfirmation({
-      id: order.id,
-      total_cents: order.total_cents,
-    })
-    setCart({})
-
-    // The order succeeded. Refresh the displayed stock separately.
-    try {
-      const productsResponse = await fetch('/api/products')
-
-      if (!productsResponse.ok) {
-        throw new Error('Could not refresh products')
+      if (quantity >= product.stock) {
+        return current
       }
 
-      const updatedProducts: Product[] = await productsResponse.json()
-      setProducts(updatedProducts)
-    } catch {
-      setCheckoutError(
-        'Your order was placed, but stock could not refresh. Refresh the page.',
-      )
-    }
-  } catch (error) {
-    setCheckoutError(
-      error instanceof TypeError
-        ? 'Connection lost. Check your orders before trying again; the purchase may have completed.'
-        : error instanceof Error
-          ? error.message
-          : 'An unexpected error occurred. Check your orders before retrying.',
-    )
-  } finally {
-    setCheckingOut(false)
+      return {
+        ...current,
+        [product.id]: quantity + 1,
+      }
+    })
   }
-}
 
-    return (
+  function removeFromCart(productId: number) {
+    setCart((current) => {
+      const updated = { ...current }
+      delete updated[productId]
+      return updated
+    })
+  }
+
+  const cartItems = products
+    .filter((product) => (cart[product.id] ?? 0) > 0)
+    .map((product) => ({
+      ...product,
+      quantity: cart[product.id],
+    }))
+
+  const cartTotalCents = cartItems.reduce(
+    (total, item) => total + item.price_cents * item.quantity,
+    0,
+  )
+
+  async function checkout() {
+    if (cartItems.length === 0 || checkingOut) {
+      return
+    }
+
+    const payload = JSON.stringify({
+      items: cartItems
+        .map((item) => ({
+          product_id: item.id,
+          quantity: item.quantity,
+        }))
+        .sort((a, b) => a.product_id - b.product_id),
+    })
+
+    if (checkoutAttempt.current?.payload !== payload) {
+      checkoutAttempt.current = {
+        payload,
+        key: crypto.randomUUID(),
+      }
+    }
+
+    const idempotencyKey = checkoutAttempt.current.key
+
+    setCheckingOut(true)
+    setCheckoutError('')
+    setConfirmation(null)
+
+    try {
+      const response = await fetch('/api/orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: payload,
+      })
+
+      if (!response.ok) {
+        const body = await response.json()
+
+        throw new Error(
+          typeof body.detail === 'string'
+            ? body.detail
+            : 'Could not place your order',
+        )
+      }
+
+      const order = await response.json()
+
+      setConfirmation({
+        id: order.id,
+        total_cents: order.total_cents,
+      })
+      setCart({})
+      checkoutAttempt.current = null
+
+      // Refresh stock after the order succeeds.
+      try {
+        const productsResponse = await fetch('/api/products')
+
+        if (!productsResponse.ok) {
+          throw new Error('Could not refresh products')
+        }
+
+        const updatedProducts: Product[] = await productsResponse.json()
+        setProducts(updatedProducts)
+      } catch {
+        setCheckoutError(
+          'Your order was placed, but stock could not refresh. Refresh the page.',
+        )
+      }
+    } catch (error) {
+      // Keep the key so retrying the same purchase is safe.
+      setCheckoutError(
+        error instanceof TypeError
+          ? 'Connection lost. Retry without changing the cart or refreshing the page to reuse the same checkout key.'
+          : error instanceof Error
+            ? error.message
+            : 'An unexpected error occurred. Check your orders before retrying.',
+      )
+    } finally {
+      setCheckingOut(false)
+    }
+  }
+
+  return (
     <main>
       <h1>CartFlow</h1>
       <p>Browse our products.</p>

@@ -32,7 +32,7 @@ def order_test_client(monkeypatch):
 
             connection.execute(
                 """
-                TRUNCATE TABLE order_items, orders, products
+                TRUNCATE TABLE checkout_requests, order_items, orders, products
                 RESTART IDENTITY
                 """
             )

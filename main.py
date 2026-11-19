@@ -1,4 +1,8 @@
 from fastapi import FastAPI, HTTPException
+from uuid import UUID, uuid4
+
+from fastapi import Header
+from psycopg.types.json import Jsonb
 
 from database import get_connection
 from pydantic import BaseModel, Field, model_validator
@@ -70,74 +74,145 @@ def get_stock(product_id: int):
     return product
 
 @app.post("/orders", status_code=201)
-def create_order(request: CreateOrderRequest):
+def create_order(
+    request: CreateOrderRequest,
+    idempotency_key: UUID | None = Header(default=None),
+):
+    key = idempotency_key or uuid4()
+
+    # Sorting means differently ordered lists of the same items
+    # are recognised as the same purchase.
+    items = sorted(request.items, key=lambda item: item.product_id)
+    payload = {
+        "items": [item.model_dump() for item in items],
+    }
+
     with get_connection() as connection:
-        total_cents = 0
-        order_items = []
-
-        # Lock products in a consistent order to reduce deadlock risk.
-        for item in sorted(request.items, key=lambda item: item.product_id):
-            product = connection.execute(
-                """
-                SELECT id, price_cents, stock
-                FROM products
-                WHERE id = %s
-                FOR UPDATE
-                """,
-                (item.product_id,),
-            ).fetchone()
-
-            if product is None:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"Product {item.product_id} not found",
-                )
-
-            if product["stock"] < item.quantity:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Insufficient stock for product {item.product_id}",
-                )
-
-            total_cents += product["price_cents"] * item.quantity
-
-            order_items.append({
-                "product_id": product["id"],
-                "quantity": item.quantity,
-                "unit_price_cents": product["price_cents"],
-            })
-
-        order = connection.execute(
+        claimed = connection.execute(
             """
-            INSERT INTO orders (total_cents)
-            VALUES (%s)
-            RETURNING id, status, total_cents, created_at
+            INSERT INTO checkout_requests
+                (idempotency_key, request_payload)
+            VALUES (%s, %s)
+            ON CONFLICT (idempotency_key) DO NOTHING
+            RETURNING idempotency_key
             """,
-            (total_cents,),
+            (key, Jsonb(payload)),
         ).fetchone()
 
-        for item in order_items:
-            connection.execute(
+        if claimed is None:
+            # A concurrent request using this key must finish
+            # before the INSERT above resolves its conflict.
+            previous = connection.execute(
                 """
-                INSERT INTO order_items
-                    (order_id, product_id, quantity, unit_price_cents)
-                VALUES (%s, %s, %s, %s)
+                SELECT request_payload, order_id
+                FROM checkout_requests
+                WHERE idempotency_key = %s
                 """,
-                (
-                    order["id"],
-                    item["product_id"],
-                    item["quantity"],
-                    item["unit_price_cents"],
-                ),
-            )
+                (key,),
+            ).fetchone()
+
+            if previous["request_payload"] != payload:
+                raise HTTPException(
+                    status_code=409,
+                    detail="This idempotency key was used for a different order",
+                )
+
+            order = connection.execute(
+                """
+                SELECT id, status, total_cents, created_at
+                FROM orders
+                WHERE id = %s
+                """,
+                (previous["order_id"],),
+            ).fetchone()
+
+            order_items = connection.execute(
+                """
+                SELECT product_id, quantity, unit_price_cents
+                FROM order_items
+                WHERE order_id = %s
+                ORDER BY product_id
+                """,
+                (previous["order_id"],),
+            ).fetchall()
+
+        else:
+            total_cents = 0
+            order_items = []
+
+            for item in items:
+                product = connection.execute(
+                    """
+                    SELECT id, price_cents, stock
+                    FROM products
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (item.product_id,),
+                ).fetchone()
+
+                if product is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Product {item.product_id} not found",
+                    )
+
+                if product["stock"] < item.quantity:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Insufficient stock for product {item.product_id}"
+                        ),
+                    )
+
+                total_cents += product["price_cents"] * item.quantity
+
+                order_items.append({
+                    "product_id": product["id"],
+                    "quantity": item.quantity,
+                    "unit_price_cents": product["price_cents"],
+                })
+
+            order = connection.execute(
+                """
+                INSERT INTO orders (total_cents)
+                VALUES (%s)
+                RETURNING id, status, total_cents, created_at
+                """,
+                (total_cents,),
+            ).fetchone()
+
+            for item in order_items:
+                connection.execute(
+                    """
+                    INSERT INTO order_items
+                        (order_id, product_id, quantity, unit_price_cents)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (
+                        order["id"],
+                        item["product_id"],
+                        item["quantity"],
+                        item["unit_price_cents"],
+                    ),
+                )
+
+                connection.execute(
+                    """
+                    UPDATE products
+                    SET stock = stock - %s
+                    WHERE id = %s
+                    """,
+                    (item["quantity"], item["product_id"]),
+                )
 
             connection.execute(
                 """
-                UPDATE products
-                SET stock = stock - %s
-                WHERE id = %s
+                UPDATE checkout_requests
+                SET order_id = %s
+                WHERE idempotency_key = %s
                 """,
-                (item["quantity"], item["product_id"]),
+                (order["id"], key),
             )
 
     return {**order, "items": order_items}

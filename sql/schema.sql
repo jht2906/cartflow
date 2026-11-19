@@ -20,3 +20,10 @@ CREATE TABLE order_items (
     unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
     UNIQUE (order_id, product_id)
 );
+
+CREATE TABLE checkout_requests (
+    idempotency_key UUID PRIMARY KEY,
+    request_payload JSONB NOT NULL,
+    order_id INTEGER UNIQUE REFERENCES orders(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
