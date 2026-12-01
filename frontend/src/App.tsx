@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import AnalyticsDashboard from './AnalyticsDashboard'
+import { useEffect, useState } from 'react'
+import OrderPage from './OrderPage'
+import MerchantPage from './MerchantPage'
+import { formatMoney } from './money'
+import './Cart.css'
 
 type Product = {
   id: number
@@ -8,14 +11,34 @@ type Product = {
   stock: number
 }
 
-const returnParams = new URLSearchParams(window.location.search)
-const orderParam = returnParams.get('checkout_order')
-const returnedOrderId = orderParam && /^[1-9][0-9]*$/.test(orderParam) ? orderParam : null
-const cancelled = returnParams.has('checkout_cancelled')
-
 type CheckoutAttempt = { payload: string; key: string }
 
+function availableQuantity(product: Product) {
+  return Math.min(product.stock, 1000)
+}
+
+async function fetchProducts(signal?: AbortSignal): Promise<Product[]> {
+  const response = await fetch('/api/products', { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error(`Could not load products (${response.status})`)
+  return response.json()
+}
+
 function App() {
+  if (window.location.pathname.replace(/\/$/, '') === '/merchant') return <MerchantPage />
+
+  const params = new URLSearchParams(window.location.search)
+  const pathOrderId = /^\/order\/([1-9][0-9]*)\/?$/.exec(window.location.pathname)?.[1]
+  const orderId = pathOrderId ?? params.get('checkout_order') ??
+    (params.has('checkout_cancelled') ? sessionStorage.getItem('cartflow-order') : null)
+
+  if (orderId && /^[1-9][0-9]*$/.test(orderId)) {
+    return <OrderPage orderId={orderId} />
+  }
+  return <Storefront />
+}
+
+function Storefront() {
+  const latestOrder = sessionStorage.getItem('cartflow-order') ?? sessionStorage.getItem('cartflow-last-order')
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -24,10 +47,8 @@ function App() {
   )
   const [checkingOut, setCheckingOut] = useState(false)
   const [checkoutError, setCheckoutError] = useState('')
-  const [paymentStatus, setPaymentStatus] = useState('')
-  const [orderToCheck, setOrderToCheck] = useState(returnedOrderId)
-  const checkoutAttempt = useRef<CheckoutAttempt | null>(
-    JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null'),
+  const [checkoutAttempt, setCheckoutAttempt] = useState<CheckoutAttempt | null>(
+    () => JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null'),
   )
 
   useEffect(() => {
@@ -35,72 +56,11 @@ function App() {
   }, [cart])
 
   useEffect(() => {
-    if (!orderToCheck) return
-    const controller = new AbortController()
-    let timer: number | undefined
-
-    async function checkPayment(remaining: number) {
-      try {
-        const response = await fetch(`/api/orders/${orderToCheck}`, {
-          signal: controller.signal,
-          cache: 'no-store',
-        })
-        if (!response.ok) throw new Error('Could not check payment status')
-        const order = await response.json()
-        if (controller.signal.aborted) return
-        if (order.status === 'paid') {
-          const matchingOrder = sessionStorage.getItem('cartflow-order') === orderToCheck
-          if (matchingOrder) {
-            checkoutAttempt.current = null
-            sessionStorage.removeItem('cartflow-attempt')
-            sessionStorage.removeItem('cartflow-order')
-            setCart({})
-          }
-          setPaymentStatus(`Payment confirmed for order #${order.id}.`)
-        } else if (order.status === 'expired') {
-          setPaymentStatus('Checkout expired. Your items are available to order again.')
-          if (sessionStorage.getItem('cartflow-order') === orderToCheck) {
-            checkoutAttempt.current = null
-            sessionStorage.removeItem('cartflow-attempt')
-            sessionStorage.removeItem('cartflow-order')
-          }
-        } else if (order.status === 'pending_payment' && remaining > 0) {
-          setPaymentStatus('Waiting for payment confirmation...')
-          timer = window.setTimeout(() => void checkPayment(remaining - 1), 1500)
-        } else if (order.status === 'pending_payment') {
-          setPaymentStatus('Payment is still pending. Reload this page to check again.')
-        } else {
-          setPaymentStatus('This order has no Stripe payment status.')
-        }
-      } catch {
-        if (!controller.signal.aborted) {
-          setPaymentStatus('Could not check payment status. Reload this page to try again.')
-        }
-      }
-    }
-
-    void checkPayment(12)
-    return () => {
-      controller.abort()
-      window.clearTimeout(timer)
-    }
-  }, [orderToCheck])
-
-  useEffect(() => {
     const controller = new AbortController()
 
     async function loadProducts() {
       try {
-        const response = await fetch('/api/products', {
-          signal: controller.signal,
-        })
-
-        if (!response.ok) {
-          throw new Error(`Could not load products (${response.status})`)
-        }
-
-        const data: Product[] = await response.json()
-        setProducts(data)
+        setProducts(await fetchProducts(controller.signal))
       } catch (error) {
         if (!controller.signal.aborted) {
           setError(
@@ -119,22 +79,17 @@ function App() {
     return () => controller.abort()
   }, [])
 
-  function addToCart(product: Product) {
+  function changeQuantity(product: Product, increment: 1 | -1) {
+    setCheckoutError('')
     setCart((current) => {
       const quantity = current[product.id] ?? 0
-
-      if (quantity >= product.stock) {
-        return current
-      }
-
-      return {
-        ...current,
-        [product.id]: quantity + 1,
-      }
+      if (increment === 1 && quantity >= availableQuantity(product)) return current
+      return { ...current, [product.id]: Math.max(0, quantity + increment) }
     })
   }
 
   function removeFromCart(productId: number) {
+    setCheckoutError('')
     setCart((current) => {
       const updated = { ...current }
       delete updated[productId]
@@ -154,33 +109,27 @@ function App() {
     0,
   )
 
+  const payload = JSON.stringify({
+    items: cartItems
+      .map((item) => ({ product_id: item.id, quantity: item.quantity }))
+      .sort((a, b) => a.product_id - b.product_id),
+  })
+  const overLimit = cartItems.some((item) => item.quantity > availableQuantity(item))
+  // A retry may already hold these units if the previous response was lost.
+  const needsAdjustment = overLimit && checkoutAttempt?.payload !== payload
+
   async function checkout() {
-    if (cartItems.length === 0 || checkingOut) {
-      return
-    }
+    if (cartItems.length === 0 || checkingOut || needsAdjustment) return
 
-    const payload = JSON.stringify({
-      items: cartItems
-        .map((item) => ({
-          product_id: item.id,
-          quantity: item.quantity,
-        }))
-        .sort((a, b) => a.product_id - b.product_id),
-    })
-
-    if (checkoutAttempt.current?.payload !== payload) {
-      checkoutAttempt.current = {
-        payload,
-        key: crypto.randomUUID(),
-      }
-    }
-
-    sessionStorage.setItem('cartflow-attempt', JSON.stringify(checkoutAttempt.current))
-    const idempotencyKey = checkoutAttempt.current.key
+    const attempt = checkoutAttempt?.payload === payload
+      ? checkoutAttempt
+      : { payload, key: crypto.randomUUID() }
+    setCheckoutAttempt(attempt)
+    sessionStorage.setItem('cartflow-attempt', JSON.stringify(attempt))
+    const idempotencyKey = attempt.key
 
     setCheckingOut(true)
     setCheckoutError('')
-    setPaymentStatus('')
 
     try {
       const response = await fetch('/api/checkout', {
@@ -194,6 +143,18 @@ function App() {
 
       if (!response.ok) {
         const body = await response.json()
+        if (response.status === 409 && body.detail?.code === 'insufficient_stock') {
+          setCheckoutAttempt(null)
+          sessionStorage.removeItem('cartflow-attempt')
+          const name = cartItems.find((item) => item.id === body.detail.product_id)?.name ?? 'A cart item'
+          try {
+            setProducts(await fetchProducts())
+            setCheckoutError(`${name} had a stock change. Review the updated availability in your cart.`)
+          } catch {
+            setCheckoutError(`${name} had a stock change. Reload for current availability. Your cart is saved in this tab.`)
+          }
+          return
+        }
 
         throw new Error(
           typeof body.detail === 'string'
@@ -205,14 +166,11 @@ function App() {
       const checkout = await response.json()
       const orderId = String(checkout.order_id)
       sessionStorage.setItem('cartflow-order', orderId)
+      sessionStorage.setItem(`cartflow-order-key:${orderId}`, idempotencyKey)
       if (checkout.checkout_url) {
         window.location.assign(checkout.checkout_url)
       } else {
-        const url = new URL(window.location.href)
-        url.searchParams.delete('checkout_cancelled')
-        url.searchParams.set('checkout_order', orderId)
-        window.history.replaceState(null, '', url)
-        setOrderToCheck(orderId)
+        window.location.assign(`/order/${orderId}`)
       }
     } catch (error) {
       // Keep the key so retrying the same purchase is safe.
@@ -228,83 +186,134 @@ function App() {
     }
   }
 
+  const itemCount = cartItems.reduce((total, item) => total + item.quantity, 0)
+
   return (
-    <main>
-      <h1>CartFlow</h1>
-      <p>Browse our products.</p>
+    <>
+      <header className="shop-header">
+        <div className="site-width shop-nav">
+          <a className="wordmark" href="/">CartFlow<span>.</span></a>
+          <nav aria-label="Store navigation">
+            {latestOrder && <a href={`/order/${latestOrder}`}>Latest order</a>}
+            <a href="/merchant">Merchant</a>
+            <a className="nav-cart" href="#cart">Cart <span>{itemCount}</span></a>
+          </nav>
+        </div>
+      </header>
+      <main className="site-width shop-main">
+        <section className="shop-hero" aria-labelledby="shop-title">
+          <div>
+            <p className="eyebrow">Stripe sandbox store</p>
+            <h1 id="shop-title">Desk essentials</h1>
+            <a className="button button-primary" href="#products">Shop products <span aria-hidden="true">&#8595;</span></a>
+          </div>
+          <img src="/desk-essentials.jpg" alt="Charcoal keyboard and wireless mouse on a cream desk" fetchPriority="high" />
+        </section>
 
-      {loading && <p>Loading products…</p>}
-      {error && <p role="alert">{error}</p>}
+        <div className="shop-layout">
+          <section id="products" className="catalog" aria-labelledby="catalog-heading">
+            <div className="catalog-heading">
+              <h2 id="catalog-heading">Shop products</h2>
+              {!loading && !error && <p>{products.length} {products.length === 1 ? 'product' : 'products'}</p>}
+            </div>
+            {loading && <p>Loading products…</p>}
+            {error && <p role="alert">{error}</p>}
 
-      {!loading && !error && products.length === 0 && (
-        <p>No products available.</p>
-      )}
+            {!loading && !error && products.length === 0 && (
+              <p>No products available.</p>
+            )}
 
-      <ul>
-        {products.map((product) => (
-          <li key={product.id}>
-            <h2>{product.name}</h2>
-            <p>Price: {(product.price_cents / 100).toFixed(2)}</p>
-            <p>In stock: {product.stock}</p>
+            <ul className="product-grid">
+              {products.map((product) => (
+                <li className="product-card" key={product.id}>
+                  <p className={product.stock ? 'product-stock' : 'product-stock is-unavailable'}>
+                    {product.stock ? `${product.stock} in stock` : 'Sold out'}
+                  </p>
+                  <h3>{product.name}</h3>
+                  <p className="product-price">{formatMoney(product.price_cents)}</p>
 
-            <button
-              onClick={() => addToCart(product)}
-              disabled={
-                checkingOut ||
-                (cart[product.id] ?? 0) >= product.stock
-              }
-            >
-              {product.stock === 0 ? 'Out of stock' : 'Add to cart'}
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <section>
-        <h2>Your cart</h2>
-
-        {cartItems.length === 0 ? (
-          <p>Your cart is empty.</p>
-        ) : (
-          <>
-            <ul>
-              {cartItems.map((item) => (
-                <li key={item.id}>
-                  <span>
-                    {item.name} × {item.quantity}
-                    {' — '}
-                    {(
-                      (item.price_cents * item.quantity) / 100
-                    ).toFixed(2)}
-                  </span>
-                  {' '}
                   <button
-                    onClick={() => removeFromCart(item.id)}
-                    disabled={checkingOut}
+                    className="button button-secondary"
+                    onClick={() => changeQuantity(product, 1)}
+                    disabled={
+                      checkingOut ||
+                      (cart[product.id] ?? 0) >= availableQuantity(product)
+                    }
                   >
-                    Remove
+                    {product.stock === 0 ? 'Out of stock' : 'Add to cart'}
                   </button>
                 </li>
               ))}
             </ul>
+          </section>
 
-            <p>Total: {(cartTotalCents / 100).toFixed(2)}</p>
+          <section id="cart" className="cart" aria-labelledby="cart-heading">
+            <div className="cart-heading">
+              <h2 id="cart-heading">Your cart</h2>
+              <span aria-live="polite">{itemCount} {itemCount === 1 ? 'item' : 'items'}</span>
+            </div>
 
-            <button onClick={checkout} disabled={checkingOut}>
-              {checkingOut ? 'Placing order…' : 'Checkout'}
-            </button>
-          </>
-        )}
-      </section>
+            {cartItems.length === 0 ? (
+              <p className="cart-empty">Your cart is empty.</p>
+            ) : (
+              <>
+                <ul className="cart-items">
+                  {cartItems.map((item) => (
+                    <li key={item.id} className="cart-item">
+                      <div>
+                        <strong>{item.name}</strong>
+                        <p>{formatMoney(item.price_cents)} each</p>
+                        <p className={item.quantity > availableQuantity(item) ? 'cart-warning' : undefined}>
+                          {item.stock === 0 ? 'Out of stock' : `${availableQuantity(item)} available for this order`}
+                        </p>
+                      </div>
+                      <div className="cart-quantity">
+                        <button
+                          type="button"
+                          aria-label={`Decrease ${item.name} quantity`}
+                          onClick={() => changeQuantity(item, -1)}
+                          disabled={checkingOut || item.quantity <= 1}
+                        >
+                          −
+                        </button>
+                        <output aria-label={`${item.name} quantity`}>{item.quantity}</output>
+                        <button
+                          type="button"
+                          aria-label={`Increase ${item.name} quantity`}
+                          onClick={() => changeQuantity(item, 1)}
+                          disabled={checkingOut || item.quantity >= availableQuantity(item)}
+                        >
+                          +
+                        </button>
+                      </div>
+                      <strong>{formatMoney(item.price_cents * item.quantity)}</strong>
+                      <button type="button" aria-label={`Remove ${item.name}`}
+                        onClick={() => removeFromCart(item.id)} disabled={checkingOut}>
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p className="cart-total"><span>Total</span><strong>{formatMoney(cartTotalCents)}</strong></p>
+                {checkoutError && <p className="cart-warning" role="alert">{checkoutError}</p>}
+                {needsAdjustment && <p>Adjust the quantities above to continue to checkout.</p>}
+                <p className="cart-test-details" id="cart-test-details">
+                  <strong>Stripe sandbox</strong> · No real charge. Use <code>4242 4242 4242 4242</code>,
+                  any future expiry date, and any three-digit CVC.
+                </p>
+                <button className="button button-primary cart-checkout" onClick={checkout} disabled={checkingOut || needsAdjustment} aria-describedby="cart-test-details">
+                  {checkingOut ? 'Starting checkout...' : 'Checkout'}
+                </button>
+              </>
+            )}
+          </section>
 
-      {cancelled && !orderToCheck && (
-        <p role="status">You left Stripe Checkout. Use Checkout to resume the same cart.</p>
-      )}
-      {checkoutError && <p role="alert">{checkoutError}</p>}
-
-      {paymentStatus && <p role="status">{paymentStatus}</p>}
-      <AnalyticsDashboard />
-    </main>
+        </div>
+      </main>
+      <footer className="shop-footer">
+        <div className="site-width"><a className="wordmark" href="/">CartFlow<span>.</span></a><span>Sandbox payments only</span></div>
+      </footer>
+    </>
   )
 }
 

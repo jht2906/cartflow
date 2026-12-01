@@ -1,0 +1,12 @@
+.order-page { width: min(calc(100% - 2rem), 43rem); margin: 2.5rem auto; }
+.order-page h1 { margin-bottom: 1.25rem; }
+.order-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 0.85rem; padding: clamp(1rem, 3vw, 1.6rem); margin: 0 0 0.9rem; }
+.order-panel p { color: var(--text); margin: 0.4rem 0 0; }
+.order-panel .status-pill { font-size: 0.88rem; }
+.order-items { list-style: none; padding: 0; margin: 0; }
+.order-items li, .order-total { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding-block: 0.75rem; }
+.order-items li { border-bottom: 1px solid var(--border); }
+.order-items li > span:last-child, .order-total strong { white-space: nowrap; }
+.order-items small { display: block; color: var(--text); }
+.order-panel .order-total { padding-bottom: 0; color: var(--text-h); }
+.order-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }

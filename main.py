@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta, timezone
 import os
+from hmac import compare_digest
+from typing import Literal
 
 import stripe
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import Header
 from psycopg.types.json import Jsonb
@@ -80,28 +82,14 @@ def get_stock(product_id: int):
 
     return product
 
-@app.post("/orders", status_code=201)
-def create_order(
-    request: CreateOrderRequest,
-    idempotency_key: UUID | None = Header(default=None),
-):
-    return _place_order(request, idempotency_key or uuid4(), status="placed")
-
-
 def reserve_order(request: CreateOrderRequest, idempotency_key: UUID):
-    return _place_order(request, idempotency_key, status="pending_payment")
-
-
-def _place_order(request: CreateOrderRequest, key: UUID, *, status: str):
     # Sorting means differently ordered lists of the same items
     # are recognised as the same purchase.
     items = sorted(request.items, key=lambda item: item.product_id)
     payload = {
         "items": [item.model_dump() for item in items],
+        "initial_status": "pending_payment",
     }
-
-    if status == "pending_payment":
-        payload["initial_status"] = status
 
     with get_connection() as connection:
         claimed = connection.execute(
@@ -112,7 +100,7 @@ def _place_order(request: CreateOrderRequest, key: UUID, *, status: str):
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING idempotency_key
             """,
-            (key, Jsonb(payload)),
+            (idempotency_key, Jsonb(payload)),
         ).fetchone()
 
         if claimed is None:
@@ -124,7 +112,7 @@ def _place_order(request: CreateOrderRequest, key: UUID, *, status: str):
                 FROM checkout_requests
                 WHERE idempotency_key = %s
                 """,
-                (key,),
+                (idempotency_key,),
             ).fetchone()
 
             if previous["request_payload"] != payload:
@@ -176,9 +164,10 @@ def _place_order(request: CreateOrderRequest, key: UUID, *, status: str):
                 if product["stock"] < item.quantity:
                     raise HTTPException(
                         status_code=409,
-                        detail=(
-                            f"Insufficient stock for product {item.product_id}"
-                        ),
+                        detail={
+                            "code": "insufficient_stock",
+                            "product_id": item.product_id,
+                        },
                     )
 
                 total_cents += product["price_cents"] * item.quantity
@@ -192,10 +181,10 @@ def _place_order(request: CreateOrderRequest, key: UUID, *, status: str):
             order = connection.execute(
                 """
                 INSERT INTO orders (total_cents, status)
-                VALUES (%s, %s)
+                VALUES (%s, 'pending_payment')
                 RETURNING id, status, total_cents, created_at
                 """,
-                (total_cents, status),
+                (total_cents,),
             ).fetchone()
 
             for item in order_items:
@@ -228,7 +217,7 @@ def _place_order(request: CreateOrderRequest, key: UUID, *, status: str):
                 SET order_id = %s
                 WHERE idempotency_key = %s
                 """,
-                (order["id"], key),
+                (order["id"], idempotency_key),
             )
 
     return {**order, "items": order_items}
@@ -387,7 +376,14 @@ def apply_stripe_event(event):
     }:
         return
 
-    session = event["data"]["object"].to_dict()
+    apply_stripe_session(
+        event["data"]["object"].to_dict(),
+        expired=event["type"] == "checkout.session.expired",
+    )
+
+
+def apply_stripe_session(session, *, expired: bool):
+    """Apply a Checkout Session verified by the webhook or Stripe API."""
     metadata = session.get("metadata") or {}
     if "cartflow_checkout_key" not in metadata:
         return
@@ -419,49 +415,118 @@ def apply_stripe_event(event):
     ):
         raise HTTPException(status_code=409, detail="Stripe session does not match the order")
 
-    if event["type"] == "checkout.session.expired":
+    if expired:
         expire_order_reservation(order_id)
+        return "expired"
     elif session.get("payment_status") == "paid" or (
         session.get("payment_status") == "no_payment_required" and order["total_cents"] == 0
     ):
         try:
             confirm_order_payment(order_id, amount_cents=session["amount_total"])
+            return "paid"
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @app.get("/orders/{order_id}")
-def get_order(order_id: int):
+def get_order(order_id: int, response: Response, order_access_key: UUID | None = Header(default=None)):
+    response.headers["Cache-Control"] = "private, no-store"
     with get_connection() as connection:
         order = connection.execute(
             """
-            SELECT id, status, total_cents, created_at
-            FROM orders
-            WHERE id = %s
+            SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
+                   o.stripe_checkout_url, c.idempotency_key AS access_key
+            FROM orders AS o
+            LEFT JOIN checkout_requests AS c ON c.order_id = o.id
+                AND c.request_payload->>'initial_status' = 'pending_payment'
+            WHERE o.id = %s
             """,
             (order_id,),
         ).fetchone()
 
-        if order is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Order not found",
-            )
+        if order is None or (
+            order["access_key"] is not None and order["access_key"] != order_access_key
+        ):
+            raise HTTPException(status_code=404, detail="Order not found")
 
-        items = connection.execute(
+        items = fetch_order_items(connection, order_id)
+
+    order.pop("access_key")
+    checkout_url = order.pop("stripe_checkout_url")
+    return {
+        **order,
+        "items": items,
+        "currency": CHECKOUT_CURRENCY.upper(),
+        "checkout_url": checkout_url if order["status"] == "pending_payment" else None,
+    }
+
+
+def fetch_order_items(connection, order_id: int):
+    return connection.execute(
+        """
+        SELECT oi.product_id, p.name, oi.quantity, oi.unit_price_cents
+        FROM order_items AS oi
+        JOIN products AS p ON p.id = oi.product_id
+        WHERE oi.order_id = %s
+        ORDER BY oi.product_id
+        """,
+        (order_id,),
+    ).fetchall()
+
+
+def require_merchant(response: Response, merchant_access_key: str = Header(default="")):
+    expected = os.getenv("MERCHANT_ACCESS_KEY", "")
+    if len(expected) < 32:
+        raise HTTPException(status_code=503, detail="Merchant access is not configured")
+    if not compare_digest(expected.encode(), merchant_access_key.encode()):
+        raise HTTPException(status_code=401, detail="Invalid merchant access key")
+    response.headers["Cache-Control"] = "private, no-store"
+
+
+@app.get("/merchant/orders", dependencies=[Depends(require_merchant)])
+def list_merchant_orders(
+    status: Literal["pending_payment", "paid", "expired", "placed"] | None = None,
+    before_id: int | None = Query(default=None, gt=0),
+):
+    page_size = 25
+    cutoff = datetime.now(timezone.utc) - CHECKOUT_CREATION_WINDOW
+    with get_connection() as connection:
+        orders = connection.execute(
             """
-            SELECT product_id, quantity, unit_price_cents
-            FROM order_items
-            WHERE order_id = %s
-            ORDER BY product_id
+            SELECT id, status, total_cents, created_at, paid_at,
+                   (status = 'pending_payment' AND created_at <= %s) AS needs_attention
+            FROM orders
+            WHERE (%s::TEXT IS NULL OR status = %s)
+              AND (%s::BIGINT IS NULL OR id < %s)
+            ORDER BY id DESC
+            LIMIT %s
+            """,
+            (cutoff, status, status, before_id, before_id, page_size + 1),
+        ).fetchall()
+    return {
+        "orders": orders[:page_size],
+        "currency": CHECKOUT_CURRENCY.upper(),
+        "next_before_id": orders[page_size - 1]["id"] if len(orders) > page_size else None,
+    }
+
+
+@app.get("/merchant/orders/{order_id}", dependencies=[Depends(require_merchant)])
+def get_merchant_order(order_id: int):
+    with get_connection() as connection:
+        order = connection.execute(
+            """
+            SELECT id, status, total_cents, created_at, paid_at, stripe_session_id
+            FROM orders WHERE id = %s
             """,
             (order_id,),
-        ).fetchall()
+        ).fetchone()
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        items = fetch_order_items(connection, order_id)
+    return {**order, "currency": CHECKOUT_CURRENCY.upper(), "items": items}
 
-    return {**order, "items": items}
 
-
-@app.get("/analytics/summary")
+@app.get("/analytics/summary", dependencies=[Depends(require_merchant)])
 def get_analytics_summary():
     with get_connection() as connection:
         # Keep all dashboard queries on the same database snapshot.

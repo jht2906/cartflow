@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { formatMoney } from './money'
 
 type AnalyticsSummary = {
   timezone: string
@@ -20,11 +21,7 @@ type AnalyticsSummary = {
   }[]
 }
 
-function formatMoney(cents: number) {
-  return (cents / 100).toFixed(2)
-}
-
-export default function AnalyticsDashboard() {
+export default function AnalyticsDashboard({ accessKey }: { accessKey: string }) {
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -40,6 +37,8 @@ export default function AnalyticsDashboard() {
       try {
         const response = await fetch('/api/analytics/summary', {
           signal: controller.signal,
+          cache: 'no-store',
+          headers: { 'Merchant-Access-Key': accessKey },
         })
 
         if (!response.ok) {
@@ -66,35 +65,25 @@ export default function AnalyticsDashboard() {
     void loadAnalytics()
 
     return () => controller.abort()
-  }, [refreshCount])
+  }, [accessKey, refreshCount])
 
   return (
-    <section>
-      <h2>Sales dashboard</h2>
-      <p>Demo sales from simulated checkout.</p>
-
-      <button
-        onClick={() => setRefreshCount((count) => count + 1)}
-        disabled={loading}
-      >
-        {loading ? 'Loading…' : 'Refresh analytics'}
-      </button>
+    <section className="sales-dashboard">
+      <div className="merchant-toolbar">
+        <h2>Sales overview</h2>
+        <button onClick={() => setRefreshCount((count) => count + 1)} disabled={loading}>
+          {loading ? 'Loading...' : 'Refresh analytics'}
+        </button>
+      </div>
 
       {error && <p role="alert">{error}</p>}
 
       {!loading && !error && summary && (
         <>
-          <h3>All-time totals</h3>
-
-          <dl>
-            <dt>Total sales</dt>
-            <dd>{formatMoney(summary.totals.total_sales_cents)}</dd>
-
-            <dt>Orders</dt>
-            <dd>{summary.totals.order_count}</dd>
-
-            <dt>Units sold</dt>
-            <dd>{summary.totals.units_sold}</dd>
+          <dl className="sales-totals">
+            <div><dt>Total sales</dt><dd>{formatMoney(summary.totals.total_sales_cents)}</dd></div>
+            <div><dt>Orders</dt><dd>{summary.totals.order_count}</dd></div>
+            <div><dt>Units sold</dt><dd>{summary.totals.units_sold}</dd></div>
           </dl>
 
           <h3>Top products</h3>

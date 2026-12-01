@@ -63,7 +63,7 @@ def simultaneous_purchases(keys):
             barrier.wait(timeout=10)
 
             return client.post(
-                "/orders",
+                "/checkout",
                 headers={"Idempotency-Key": key},
                 json=order_payload(),
             )
@@ -80,7 +80,7 @@ def simultaneous_purchases(keys):
         ]
 
 
-def test_competing_purchases_cannot_oversell(order_test_client):
+def test_competing_purchases_cannot_oversell(order_test_client, stripe_checkout):
     set_keyboard_stock(1)
 
     responses = simultaneous_purchases(
@@ -100,7 +100,7 @@ def test_competing_purchases_cannot_oversell(order_test_client):
     }
 
 
-def test_simultaneous_retries_create_one_order(order_test_client):
+def test_simultaneous_retries_create_one_order(order_test_client, stripe_checkout):
     set_keyboard_stock(1)
     key = str(uuid4())
 
@@ -118,11 +118,11 @@ def test_simultaneous_retries_create_one_order(order_test_client):
     }
 
 
-def test_same_key_with_different_items_is_rejected(order_test_client):
+def test_same_key_with_different_items_is_rejected(order_test_client, stripe_checkout):
     headers = {"Idempotency-Key": str(uuid4())}
 
     first = order_test_client.post(
-        "/orders",
+        "/checkout",
         headers=headers,
         json=order_payload(quantity=1),
     )
@@ -131,7 +131,7 @@ def test_same_key_with_different_items_is_rejected(order_test_client):
     before = database_state()
 
     changed = order_test_client.post(
-        "/orders",
+        "/checkout",
         headers=headers,
         json=order_payload(quantity=2),
     )
@@ -140,12 +140,12 @@ def test_same_key_with_different_items_is_rejected(order_test_client):
     assert database_state() == before
 
 
-def test_failed_purchase_can_retry_after_restock(order_test_client):
+def test_failed_purchase_can_retry_after_restock(order_test_client, stripe_checkout):
     set_keyboard_stock(0)
     headers = {"Idempotency-Key": str(uuid4())}
 
     failed = order_test_client.post(
-        "/orders",
+        "/checkout",
         headers=headers,
         json=order_payload(),
     )
@@ -163,7 +163,7 @@ def test_failed_purchase_can_retry_after_restock(order_test_client):
     set_keyboard_stock(1)
 
     retried = order_test_client.post(
-        "/orders",
+        "/checkout",
         headers=headers,
         json=order_payload(),
     )

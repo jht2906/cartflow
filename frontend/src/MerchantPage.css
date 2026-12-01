@@ -1,0 +1,30 @@
+.merchant-page { width: min(calc(100% - 2rem), 64rem); margin: 2.5rem auto; }
+.merchant-page h1 { margin-bottom: 1.2rem; }
+.merchant-toolbar, .merchant-tabs { display: flex; align-items: end; flex-wrap: wrap; gap: 0.65rem; margin-block: 1rem; }
+.merchant-toolbar label { display: grid; gap: 0.25rem; }
+.merchant-page input, .merchant-page button, .merchant-page select { min-height: 2.4rem; padding: 0.35rem 0.65rem; border: 1px solid var(--accent-border); border-radius: 0.4rem; color: var(--text-h); background: var(--surface); }
+.merchant-tabs { padding-bottom: 0.8rem; border-bottom: 1px solid var(--border); }
+.merchant-tabs button[aria-pressed="true"], .merchant-page form button { background: #214737; color: #fffef9; border-color: #214737; }
+.merchant-table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 0.7rem; }
+.merchant-page table { width: 100%; border-collapse: collapse; }
+.merchant-page th, .merchant-page td { border-bottom: 1px solid var(--border); padding: 0.7rem; text-align: left; vertical-align: top; }
+.merchant-page th { color: var(--text); background: var(--accent-bg); font-size: 0.8rem; }
+.merchant-page tbody tr:last-child td { border-bottom: 0; }
+.merchant-attention { display: block; color: #8e3a1e; }
+.merchant-detail, .sales-dashboard table { background: var(--surface); border: 1px solid var(--border); }
+.merchant-detail { border-radius: 0.8rem; margin-block: 1rem; padding: 1rem; }
+.merchant-detail .merchant-toolbar, .sales-dashboard .merchant-toolbar { align-items: center; justify-content: space-between; margin-top: 0; }
+.merchant-toolbar h2 { margin: 0; }
+.merchant-detail dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.25rem 0.75rem; }
+.merchant-detail dd { margin: 0; overflow-wrap: anywhere; }
+.merchant-items { list-style: none; padding: 0; }
+.merchant-items li { display: flex; justify-content: space-between; gap: 1rem; padding-block: 0.5rem; border-bottom: 1px solid var(--border); }
+.sales-dashboard h3 { margin-top: 1.5rem; }
+.sales-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: 0.75rem; }
+.sales-totals > div { padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.7rem; }
+.sales-totals dt { color: var(--text); font-size: 0.9rem; }
+.sales-totals dd { margin: 0.25rem 0 0; font-size: clamp(1.15rem, 2.8vw, 1.65rem); font-weight: 700; }
+@media (max-width: 38rem) {
+  .merchant-page th, .merchant-page td { padding: 0.5rem; font-size: 0.83rem; }
+  .merchant-page .status-pill { font-size: 0.7rem; }
+}

@@ -1,111 +1,70 @@
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
-
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #20332b;
+  background: #f5f5ef;
   font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
+  line-height: 1.5;
+  --text-h: #20332b;
+  --text: #54645b;
+  --border: #dce1d6;
+  --surface: #fffef9;
+  --accent: #255441;
+  --accent-bg: #eef3e8;
+  --accent-border: #b8c9b5;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+a { color: var(--accent); text-underline-offset: 0.22em; }
+h1, h2, h3, p { margin-top: 0; }
+h1, h2, h3 { line-height: 1.12; }
+h1 { font-family: Georgia, serif; font-size: clamp(2.1rem, 5vw, 4.15rem); font-weight: 500; letter-spacing: -0.055em; }
+h2 { font-size: 1.35rem; letter-spacing: -0.035em; }
+button, select, input { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.57; }
+:focus-visible { outline: 3px solid #4d8466; outline-offset: 3px; }
+code { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
 
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
-}
+.site-width { width: min(calc(100% - 3rem), 75rem); margin-inline: auto; }
 
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-}
-
-h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-}
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
-}
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
-}
-p {
-  margin: 0;
-}
-
-code,
-.counter {
-  font-family: var(--mono);
+.button {
   display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  min-height: 2.7rem;
+  padding: 0.6rem 1rem;
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  border-radius: 0.55rem;
+  text-decoration: none;
+  font-weight: 650;
+  line-height: 1.2;
 }
 
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
+.button-primary { background: #214737; color: #fffef9; border-color: #214737; }
+.button-primary:hover:not(:disabled) { background: #32614b; }
+.button-secondary:hover:not(:disabled) { background: var(--accent-bg); }
+.back-link { display: inline-block; margin-bottom: 1rem; font-weight: 600; }
+
+.status-pill {
+  display: inline-block;
+  width: fit-content;
+  margin: 0 0 0.4rem;
+  padding: 0.2rem 0.62rem;
+  background: #eceee9;
+  color: #415247;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.status-paid { color: #21543b; background: #deefe0; }
+.status-pending_payment { color: #77521f; background: #f8ecd4; }
+.status-expired { color: #863c30; background: #f7e7e1; }
+
+@media (max-width: 40rem) {
+  .site-width { width: calc(100% - 2rem); }
 }

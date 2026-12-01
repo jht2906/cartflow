@@ -1,3 +1,4 @@
+import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -23,18 +24,18 @@ def test_reservation_counts_as_sale_only_after_payment(order_test_client):
     assert order["status"] == "pending_payment"
     assert reserve_keyboard(key) == order
     assert client.get("/products/1/stock").json()["stock"] == 8
-    assert client.get("/analytics/summary").json()["totals"]["order_count"] == 0
+    assert client.get("/analytics/summary", headers={"Merchant-Access-Key": os.environ["MERCHANT_ACCESS_KEY"]}).json()["totals"]["order_count"] == 0
 
     with pytest.raises(ValueError, match="amount"):
         main.confirm_order_payment(order_id, amount_cents=1)
-    assert client.get(f"/orders/{order_id}").json()["status"] == "pending_payment"
+    assert client.get(f"/orders/{order_id}", headers={"Order-Access-Key": str(key)}).json()["status"] == "pending_payment"
 
     main.confirm_order_payment(order_id, amount_cents=11800)
     main.confirm_order_payment(order_id, amount_cents=11800)
     assert main.expire_order_reservation(order_id) is False
-    assert client.get(f"/orders/{order_id}").json()["status"] == "paid"
+    assert client.get(f"/orders/{order_id}", headers={"Order-Access-Key": str(key)}).json()["status"] == "paid"
     assert client.get("/products/1/stock").json()["stock"] == 8
-    analytics = client.get("/analytics/summary").json()
+    analytics = client.get("/analytics/summary", headers={"Merchant-Access-Key": os.environ["MERCHANT_ACCESS_KEY"]}).json()
     assert analytics["totals"] == {
         "order_count": 1,
         "total_sales_cents": 11800,
@@ -63,6 +64,6 @@ def test_expiry_restores_stock_once(order_test_client):
 
     assert reserve_keyboard(key)["status"] == "expired"
     assert client.get("/products/1/stock").json()["stock"] == 10
-    assert client.get("/analytics/summary").json()["totals"]["order_count"] == 0
+    assert client.get("/analytics/summary", headers={"Merchant-Access-Key": os.environ["MERCHANT_ACCESS_KEY"]}).json()["totals"]["order_count"] == 0
     with pytest.raises(ValueError, match="pending"):
         main.confirm_order_payment(order_id, amount_cents=11800)

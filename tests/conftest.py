@@ -1,4 +1,6 @@
 import os
+import secrets
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -50,9 +52,26 @@ def order_test_client(monkeypatch):
     monkeypatch.setattr(main, "get_connection", test_connection)
 
     reset_database()
+    monkeypatch.setenv("MERCHANT_ACCESS_KEY", secrets.token_urlsafe(32))
 
     try:
         with TestClient(main.app) as client:
             yield client
     finally:
         reset_database()
+
+@pytest.fixture
+def stripe_checkout(monkeypatch):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_cartflow")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_cartflow_test")
+    monkeypatch.setenv("CHECKOUT_RETURN_ORIGIN", "http://localhost:5173")
+    calls = []
+
+    def create(params, *, options):
+        calls.append((params, options))
+        return SimpleNamespace(id=f"cs_test_cartflow_{len(calls)}", url="https://checkout.stripe.com/test")
+
+    sessions = SimpleNamespace(create=create)
+    client = SimpleNamespace(v1=SimpleNamespace(checkout=SimpleNamespace(sessions=sessions)))
+    monkeypatch.setattr(main.stripe, "StripeClient", lambda *args, **kwargs: client)
+    return calls

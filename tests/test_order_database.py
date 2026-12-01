@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import main
 
 
@@ -22,9 +24,11 @@ def read_database_state():
     }
 
 
-def test_successful_order(order_test_client):
+def test_successful_order(order_test_client, stripe_checkout):
+    key = str(uuid4())
     response = order_test_client.post(
-        "/orders",
+        "/checkout",
+        headers={"Idempotency-Key": key},
         json={
             "items": [
                 {"product_id": 1, "quantity": 2},
@@ -35,14 +39,21 @@ def test_successful_order(order_test_client):
 
     assert response.status_code == 201
 
-    order = response.json()
-    assert order["total_cents"] == 14300
+    checkout = response.json()
+    assert checkout["status"] == "pending_payment"
 
-    # Check that the order can be retrieved from the database.
-    saved_response = order_test_client.get(f"/orders/{order['id']}")
-
+    order_path = f"/orders/{checkout['order_id']}"
+    assert order_test_client.get(order_path).status_code == 404
+    assert order_test_client.get(
+        order_path, headers={"Order-Access-Key": str(uuid4())},
+    ).status_code == 404
+    saved_response = order_test_client.get(order_path, headers={"Order-Access-Key": key})
     assert saved_response.status_code == 200
-    assert saved_response.json() == order
+    assert saved_response.json()["total_cents"] == 14300
+    assert [item["name"] for item in saved_response.json()["items"]] == ["Keyboard", "Mouse"]
+    assert saved_response.json()["currency"] == "SGD"
+    assert saved_response.json()["checkout_url"] == checkout["checkout_url"]
+    assert saved_response.headers["Cache-Control"] == "private, no-store"
 
     assert read_database_state() == {
         "products": [
@@ -54,11 +65,12 @@ def test_successful_order(order_test_client):
     }
 
 
-def test_insufficient_stock_changes_nothing(order_test_client):
+def test_insufficient_stock_changes_nothing(order_test_client, stripe_checkout):
     before = read_database_state()
 
     response = order_test_client.post(
-        "/orders",
+        "/checkout",
+        headers={"Idempotency-Key": str(uuid4())},
         json={
             "items": [
                 {"product_id": 1, "quantity": 1},
@@ -68,14 +80,16 @@ def test_insufficient_stock_changes_nothing(order_test_client):
     )
 
     assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "insufficient_stock", "product_id": 2}
     assert read_database_state() == before
 
 
-def test_missing_product_changes_nothing(order_test_client):
+def test_missing_product_changes_nothing(order_test_client, stripe_checkout):
     before = read_database_state()
 
     response = order_test_client.post(
-        "/orders",
+        "/checkout",
+        headers={"Idempotency-Key": str(uuid4())},
         json={
             "items": [
                 {"product_id": 1, "quantity": 1},
