@@ -1,109 +1,102 @@
-# cartflow
-An e-commerce app with reliable order processing and a sales analytics pipeline.
+# CartFlow
 
-## Payment lifecycle
+CartFlow is a full-stack storefront with Stripe Checkout in test mode. It reserves inventory during checkout, confirms payment on the server, and gives merchants a dashboard for orders and sales.
 
-The backend can reserve inventory for a pending order, record a confirmed
-payment, or release the reservation after confirmed expiry. The storefront
-uses `POST /checkout` to start Stripe Checkout. Existing order history is
-available through `GET /orders/{order_id}`. Stripe orders require the original
-checkout key in the `Order-Access-Key` header. The storefront saves it in the
-checkout tab, so customers can refresh their receipt and reopen their latest
-order from that tab.
+![CartFlow storefront with a keyboard in the cart and Stripe test checkout instructions](docs/screenshots/storefront.png)
 
-Pending and expired orders are excluded from sales. Paid orders appear
-on the day payment was recorded in Singapore time. Existing placed orders
-continue to be reported on their order date.
+**Stack** · React and TypeScript · FastAPI · PostgreSQL · Stripe Checkout · pytest
 
-For a fresh PostgreSQL database, apply `sql/schema.sql`. For an existing
-database that already has migration 001, apply
-`sql/migrations/002_order_payment_state.sql` before running the API.
-Apply the same schema or migration to the dedicated `cartflow_test` database
-before running `python -m pytest`.
+## Checkout walkthrough
 
-## Stripe test checkout
+1. **Shop and check out.** The cart shows availability and a server-priced purchase becomes a pending order. CartFlow reserves the items before opening Stripe's hosted test checkout.
+2. **Get a receipt.** The order page shows the items, SGD total, and payment status. A verified Stripe event marks the order paid. The browser can then display the confirmation.
+3. **Review the sale.** The merchant dashboard shows order status, Stripe session references, and sales totals. Pending orders are flagged after an hour, and pending or expired orders do not count toward sales.
 
-Apply `sql/migrations/003_stripe_checkout.sql` after migration 002 on
-existing databases, including the test database. Fresh databases use
-`sql/schema.sql`.
+| Customer receipt | Merchant sales |
+| --- | --- |
+| ![Paid order receipt with the purchased item and total](docs/screenshots/receipt.png) | ![Merchant Sales tab with revenue, order count, and top products](docs/screenshots/merchant-sales.png) |
 
-Set these values in your local, ignored `.env` file:
+Screenshots use sample sandbox data.
+
+## Engineering decisions
+
+| Scenario | What CartFlow does |
+| --- | --- |
+| Checkout request is retried | Reuses the same order and Stripe session for the same cart and idempotency key. PostgreSQL row locks prevent overlapping purchases from overselling stock. |
+| Stripe delivers an event twice | Verifies the webhook signature, matches the Stripe session and amount to the order, and applies the order state change once. |
+| Payment is abandoned | Releases stock only after Stripe confirms the session expired. |
+| A webhook or session creation response is missed | The reconciliation command checks Stripe directly. It recovers matched payments or expirations and flags ambiguous matches for review while keeping their stock reserved. |
+
+## Run locally
+
+You need Python, Node.js, PostgreSQL, the Stripe CLI, and a Stripe sandbox. From the repository root, create a virtual environment and install dependencies:
+
+```sh
+python -m venv .venv
+# Activate .venv in your shell, then run:
+python -m pip install -r requirements.txt
+cd frontend
+npm ci
+cd ..
+```
+
+Create a local PostgreSQL database named `cartflow` and apply [sql/schema.sql](sql/schema.sql). For an existing CartFlow database, apply any outstanding [migrations](sql/migrations) in order instead. On a fresh database, add sample inventory:
+
+```sql
+INSERT INTO products (name, price_cents, stock)
+VALUES ('Keyboard', 5900, 10), ('Mouse', 2500, 15);
+```
+
+Sign in to the Stripe CLI and start forwarding test events. Leave this terminal running.
+
+```sh
+stripe login
+stripe listen --events checkout.session.completed,checkout.session.expired --forward-to 127.0.0.1:8000/webhooks/stripe
+```
+
+Create an ignored `.env` file in the repository root. Use the sandbox API key from Stripe and the signing secret printed by the listener. Generate a separate merchant key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 ```dotenv
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_NAME=cartflow
+DB_USER=postgres
+DB_PASSWORD=your_local_password
 STRIPE_SECRET_KEY=sk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...
 CHECKOUT_RETURN_ORIGIN=http://localhost:5173
+MERCHANT_ACCESS_KEY=your_generated_key
 ```
 
-Start the API with `python -m uvicorn main:app --port 8000` and run
-`npm run dev` in `frontend` to start the storefront. With the Stripe CLI
-authenticated to your test account, forward both events:
+Run the API and storefront in separate terminals:
 
 ```sh
-stripe listen --events checkout.session.completed,checkout.session.expired --forward-to localhost:8000/webhooks/stripe
+python -m uvicorn main:app --port 8000
 ```
 
-Use the signing secret printed by that command and restart the API after
-changing it. Add a product to the cart, choose Checkout, and use Stripe's
-test card `4242 4242 4242 4242` with a future expiry and any three-digit
-CVC. The application reports payment after it verifies the
-result with Stripe. Checkout uses SGD and card payments in Stripe's test environment.
-
-If session creation fails, retry the same cart in the same browser tab so
-Cartflow can reuse the order and Stripe idempotency key. Orders without a
-recorded Stripe session stop accepting session creation retries after one
-hour.
-
-### Recover missed webhooks
-
-From the repository root, run this with the API's own database and Stripe
-sandbox configuration:
-
-```powershell
-.\.venv\Scripts\python.exe reconcile_checkout.py
+```sh
+cd frontend
+npm run dev
 ```
 
-The command checks pending orders against Stripe. It records completed
-payments and restores inventory for confirmed expired sessions. Open sessions
-and completed sessions with payment still pending retain their reservations.
-It is safe to rerun the command or run it while webhooks are enabled.
+Open `http://localhost:5173` and check out with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC. On return, look for **Payment confirmed** on the receipt. Open **Merchant > Sales** with the merchant access key to see the sale. Use the same browser tab to reopen a Stripe receipt, since the tab holds its order access key.
 
-If the session creation response was lost, the command looks for a matching
-session in Stripe after the one-hour retry window. An order with no match or
-multiple matches is reported for review and keeps its reservation. Check
-Stripe before releasing stock for those orders.
+### Try the recovery paths
 
-## Portfolio demo
+- **Expiry.** Start a new checkout and leave it unpaid. Copy its Stripe session ID from **Merchant > Orders** and run `stripe post /v1/checkout/sessions/cs_test_.../expire`. The webhook should mark the order expired and restore stock.
+- **Missed webhook.** Stop the local listener, start and expire a fresh checkout, then run `python reconcile_checkout.py`. Check that the order becomes expired and inventory returns. Run the command again to verify that stock is only restored once. Restart the listener afterward.
 
-Start the API, storefront, and Stripe webhook listener using the setup above.
-Use fresh sandbox orders for each scenario.
+### Tests
 
-1. **Successful payment.** Add an item, note the stock and sales totals, and
-   complete Stripe Checkout with the test card. On return, check for
-   **Payment confirmed** on the order page. Go back to the storefront and
-   open **Merchant > Sales** and verify the new sale appears
-   once and the stock is down by the purchased quantity.
-2. **Expired checkout.** Start another checkout and leave it unpaid. Find the
-   pending order's `stripe_session_id` in PostgreSQL and expire that session
-   with the authenticated Stripe CLI using
-   `stripe post /v1/checkout/sessions/cs_test_.../expire`. Verify the listener
-   shows an HTTP 200 and that Cartflow restores stock without adding a sale.
-3. **Missed webhook recovery.** Stop the local listener, start a new checkout,
-   and expire it in Stripe as above. Verify the order is still pending in
-   Cartflow, then run `reconcile_checkout.py` and check that the order becomes
-   expired and stock returns. Run it again to show the stock is only
-   restored once. Restart the listener afterward.
+Create a dedicated `cartflow_test` database using the same PostgreSQL credentials and apply the current schema. The test fixture resets and seeds that database. The backend tests mock Stripe session API calls and exercise signed webhook handling locally.
 
-## Merchant orders
+```sh
+python -m pip install pytest
+python -m pytest
+```
 
-Open `/merchant` from **Merchant** on the storefront. The protected **Sales** view shows totals, top products, and daily sales. Set a random
-`MERCHANT_ACCESS_KEY` of at least 32 characters in the backend's ignored
-`.env` and restart the API. To generate a key, run
-`python -c "import secrets; print(secrets.token_urlsafe(32))"` locally.
-Enter that value in the dashboard. The page holds it in memory until you
-lock the dashboard, navigate away, or reload.
-
-Filter orders by status and select an order number to see the items,
-payment time, and Stripe Checkout Session reference. Pending orders older
-than an hour are flagged for attention. Use **Refresh orders** after
-completing a sandbox purchase to see it move from pending to paid.
+```sh
+cd frontend
+npm run build
+npm run lint
+```
