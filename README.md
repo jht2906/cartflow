@@ -6,6 +6,8 @@ CartFlow is a full-stack storefront with Stripe Checkout in test mode. It reserv
 
 **Stack** · React and TypeScript · FastAPI · PostgreSQL · Stripe Checkout · pytest
 
+**Companion project.** [Payment Reconciliation](https://github.com/jht2906/payment-reconciliation) compares CartFlow-style payment and refund exports with synthetic provider records to flag missing transactions, duplicates, and amount mismatches.
+
 ## Checkout walkthrough
 
 1. **Shop and check out.** The cart shows availability and a server-priced purchase becomes a pending order. CartFlow reserves the items before opening Stripe's hosted test checkout.
