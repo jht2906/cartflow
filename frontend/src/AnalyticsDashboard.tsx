@@ -8,6 +8,7 @@ type AnalyticsSummary = {
     total_sales_cents: number
     units_sold: number
   }
+  refunds: { refunded_cents: number; net_sales_cents: number }
   top_products: {
     product_id: number
     name: string
@@ -81,7 +82,9 @@ export default function AnalyticsDashboard({ accessKey }: { accessKey: string })
       {!loading && !error && summary && (
         <>
           <dl className="sales-totals">
-            <div><dt>Total sales</dt><dd>{formatMoney(summary.totals.total_sales_cents)}</dd></div>
+            <div><dt>Gross sales</dt><dd>{formatMoney(summary.totals.total_sales_cents)}</dd></div>
+            <div><dt>Refunded</dt><dd>{formatMoney(summary.refunds.refunded_cents)}</dd></div>
+            <div><dt>Net sales</dt><dd>{formatMoney(summary.refunds.net_sales_cents)}</dd></div>
             <div><dt>Orders</dt><dd>{summary.totals.order_count}</dd></div>
             <div><dt>Units sold</dt><dd>{summary.totals.units_sold}</dd></div>
           </dl>

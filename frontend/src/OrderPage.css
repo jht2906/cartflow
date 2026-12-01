@@ -10,3 +10,7 @@
 .order-items small { display: block; color: var(--text); }
 .order-panel .order-total { padding-bottom: 0; color: var(--text-h); }
 .order-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+
+.refund-request-form { display: grid; gap: 0.45rem; margin-top: 0.75rem; }
+.refund-request-form textarea { font: inherit; min-width: 0; padding: 0.5rem; border: 1px solid var(--accent-border); border-radius: 0.4rem; resize: vertical; }
+.refund-request-form button, .order-panel > button { justify-self: start; margin-top: 0.65rem; }

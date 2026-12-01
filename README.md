@@ -51,7 +51,7 @@ Sign in to the Stripe CLI and start forwarding test events. Leave this terminal 
 
 ```sh
 stripe login
-stripe listen --events checkout.session.completed,checkout.session.expired --forward-to 127.0.0.1:8000/webhooks/stripe
+stripe listen --events checkout.session.completed,checkout.session.expired,refund.created,refund.updated,refund.failed --forward-to 127.0.0.1:8000/webhooks/stripe
 ```
 
 Create an ignored `.env` file in the repository root. Use the sandbox API key from Stripe and the signing secret printed by the listener. Generate a separate merchant key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
@@ -80,6 +80,27 @@ npm run dev
 ```
 
 Open `http://localhost:5173` and check out with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC. On return, look for **Payment confirmed** on the receipt. Open **Merchant > Sales** with the merchant access key to see the sale. Use the same browser tab to reopen a Stripe receipt, since the tab holds its order access key.
+
+### Refund a sandbox payment
+
+Apply migrations 004 and 005 to existing databases that need them. After a
+sandbox payment is confirmed, open its private receipt and choose
+**Request a refund**. Enter a reason and submit it. The request is saved
+in PostgreSQL and does not call Stripe.
+
+Open **Merchant > Orders**, select **Refunds awaiting review**, and open
+the order. You can decline it or choose **Approve and refund** and confirm.
+Approval records the decision and starts a full Stripe refund. The receipt
+shows the review decision separately from the refund outcome. Stripe
+webhooks update the outcome, and **Check Stripe refund** still works for a
+pending refund. Refresh the merchant list after a decision to update the
+review queue.
+
+CartFlow supports one request and one full sandbox refund per eligible
+order. Merchants can also issue a refund directly when no customer request
+exists. Inventory is handled separately. **Merchant > Sales** shows gross
+sales, successful refunds, and net sales. Daily sales and top products are
+gross figures.
 
 ### Try the recovery paths
 

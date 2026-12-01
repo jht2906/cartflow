@@ -1,22 +1,26 @@
 from datetime import datetime, timedelta, timezone
 import os
 from hmac import compare_digest
-from typing import Literal
+from typing import Annotated, Literal
 
 import stripe
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import Header
 from psycopg.types.json import Jsonb
 
 from database import get_connection
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 app = FastAPI(title="CartFlow API")
 CHECKOUT_CURRENCY = "sgd"
 CHECKOUT_CREATION_WINDOW = timedelta(hours=1)
+
+class RefundRequestInput(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
 
 class OrderItemRequest(BaseModel):
     product_id: int = Field(gt=0)
@@ -370,10 +374,14 @@ async def stripe_webhook(request: Request, stripe_signature: str = Header(defaul
 
 
 def apply_stripe_event(event):
-    if event["livemode"] or event["type"] not in {
-        "checkout.session.completed",
-        "checkout.session.expired",
-    }:
+    if event["livemode"]:
+        return
+
+    if event["type"] in {"refund.created", "refund.updated", "refund.failed"}:
+        apply_stripe_refund_event(event["data"]["object"].to_dict())
+        return
+
+    if event["type"] not in {"checkout.session.completed", "checkout.session.expired"}:
         return
 
     apply_stripe_session(
@@ -435,7 +443,8 @@ def get_order(order_id: int, response: Response, order_access_key: UUID | None =
         order = connection.execute(
             """
             SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
-                   o.stripe_checkout_url, c.idempotency_key AS access_key
+                   o.stripe_checkout_url, o.stripe_session_id IS NOT NULL AS has_stripe_session,
+                   c.idempotency_key AS access_key
             FROM orders AS o
             LEFT JOIN checkout_requests AS c ON c.order_id = o.id
                 AND c.request_payload->>'initial_status' = 'pending_payment'
@@ -450,15 +459,73 @@ def get_order(order_id: int, response: Response, order_access_key: UUID | None =
             raise HTTPException(status_code=404, detail="Order not found")
 
         items = fetch_order_items(connection, order_id)
+        refund = get_order_refund(connection, order_id)
+        refund_request = get_refund_request(connection, order_id)
 
-    order.pop("access_key")
+    has_access_key = order.pop("access_key") is not None
+    has_stripe_session = order.pop("has_stripe_session")
     checkout_url = order.pop("stripe_checkout_url")
     return {
         **order,
         "items": items,
+        "refund": refund,
+        "refund_request": refund_request,
+        "can_request_refund": (
+            has_access_key and has_stripe_session and order["status"] == "paid"
+            and order["total_cents"] > 0 and refund is None and refund_request is None
+        ),
         "currency": CHECKOUT_CURRENCY.upper(),
         "checkout_url": checkout_url if order["status"] == "pending_payment" else None,
     }
+
+
+def get_refund_request(connection, order_id: int):
+    return connection.execute(
+        """
+        SELECT reason, status, created_at, reviewed_at
+        FROM refund_requests WHERE order_id = %s
+        """,
+        (order_id,),
+    ).fetchone()
+
+
+@app.post("/orders/{order_id}/refund-request")
+def request_order_refund(
+    order_id: int, body: RefundRequestInput, response: Response,
+    order_access_key: UUID | None = Header(default=None),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    with get_connection() as connection:
+        order = connection.execute(
+            """
+            SELECT o.status, o.total_cents, o.stripe_session_id
+            FROM orders AS o JOIN checkout_requests AS c ON c.order_id = o.id
+            WHERE o.id = %s AND c.idempotency_key = %s
+              AND c.request_payload->>'initial_status' = 'pending_payment'
+            FOR UPDATE OF o
+            """,
+            (order_id, order_access_key),
+        ).fetchone()
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        existing = get_refund_request(connection, order_id)
+        if existing:
+            if existing["reason"] != body.reason:
+                raise HTTPException(status_code=409, detail="This order already has a refund request")
+            return existing
+        if (
+            order["status"] != "paid" or not order["stripe_session_id"]
+            or order["total_cents"] <= 0 or get_order_refund(connection, order_id) is not None
+        ):
+            raise HTTPException(status_code=409, detail="This order is not eligible for a refund request")
+
+        return connection.execute(
+            """
+            INSERT INTO refund_requests (order_id, reason) VALUES (%s, %s)
+            RETURNING reason, status, created_at, reviewed_at
+            """,
+            (order_id, body.reason),
+        ).fetchone()
 
 
 def fetch_order_items(connection, order_id: int):
@@ -487,21 +554,24 @@ def require_merchant(response: Response, merchant_access_key: str = Header(defau
 def list_merchant_orders(
     status: Literal["pending_payment", "paid", "expired", "placed"] | None = None,
     before_id: int | None = Query(default=None, gt=0),
+    refund_review: bool = False,
 ):
     page_size = 25
     cutoff = datetime.now(timezone.utc) - CHECKOUT_CREATION_WINDOW
     with get_connection() as connection:
         orders = connection.execute(
             """
-            SELECT id, status, total_cents, created_at, paid_at,
-                   (status = 'pending_payment' AND created_at <= %s) AS needs_attention
-            FROM orders
-            WHERE (%s::TEXT IS NULL OR status = %s)
-              AND (%s::BIGINT IS NULL OR id < %s)
-            ORDER BY id DESC
+            SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
+                   (o.status = 'pending_payment' AND o.created_at <= %s) AS needs_attention,
+                   r.status AS refund_request_status
+            FROM orders AS o LEFT JOIN refund_requests AS r ON r.order_id = o.id
+            WHERE (%s::TEXT IS NULL OR o.status = %s)
+              AND (%s::BIGINT IS NULL OR o.id < %s)
+              AND (NOT %s OR r.status = 'pending')
+            ORDER BY o.id DESC
             LIMIT %s
             """,
-            (cutoff, status, status, before_id, before_id, page_size + 1),
+            (cutoff, status, status, before_id, before_id, refund_review, page_size + 1),
         ).fetchall()
     return {
         "orders": orders[:page_size],
@@ -523,7 +593,191 @@ def get_merchant_order(order_id: int):
         if order is None:
             raise HTTPException(status_code=404, detail="Order not found")
         items = fetch_order_items(connection, order_id)
-    return {**order, "currency": CHECKOUT_CURRENCY.upper(), "items": items}
+        refund = get_order_refund(connection, order_id)
+        refund_request = get_refund_request(connection, order_id)
+    return {
+        **order, "currency": CHECKOUT_CURRENCY.upper(), "items": items,
+        "refund": refund, "refund_request": refund_request,
+    }
+
+
+@app.post("/merchant/orders/{order_id}/refund-request/decline", dependencies=[Depends(require_merchant)])
+def decline_refund_request(order_id: int):
+    with get_connection() as connection:
+        connection.execute("SELECT id FROM orders WHERE id = %s FOR UPDATE", (order_id,)).fetchone()
+        request = get_refund_request(connection, order_id)
+        if request is None:
+            raise HTTPException(status_code=404, detail="Refund request not found")
+        if request["status"] == "declined":
+            return request
+        if request["status"] != "pending":
+            raise HTTPException(status_code=409, detail="Refund request has already been approved")
+
+        return connection.execute(
+            """
+            UPDATE refund_requests SET status = 'declined', reviewed_at = CURRENT_TIMESTAMP
+            WHERE order_id = %s
+            RETURNING reason, status, created_at, reviewed_at
+            """,
+            (order_id,),
+        ).fetchone()
+
+
+def get_order_refund(connection, order_id: int):
+    return connection.execute(
+        """
+        SELECT amount_cents, status, updated_at
+        FROM order_refunds WHERE order_id = %s
+        """,
+        (order_id,),
+    ).fetchone()
+
+
+@app.post("/merchant/orders/{order_id}/refund", dependencies=[Depends(require_merchant)])
+def refund_merchant_order(order_id: int):
+    key, _, _ = stripe_settings()
+    client = stripe.StripeClient(key, http_client=stripe.RequestsClient(timeout=10))
+
+    # Commit the request key before the provider call so a lost response can
+    # be retried using the same Stripe idempotency key.
+    with get_connection() as connection:
+        order = connection.execute(
+            """
+            SELECT status, total_cents, stripe_session_id
+            FROM orders WHERE id = %s FOR UPDATE
+            """,
+            (order_id,),
+        ).fetchone()
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if order["status"] != "paid" or not order["stripe_session_id"] or order["total_cents"] <= 0:
+            raise HTTPException(status_code=409, detail="Only paid Stripe orders can be refunded")
+
+        refund_request = get_refund_request(connection, order_id)
+        if refund_request and refund_request["status"] == "declined":
+            raise HTTPException(status_code=409, detail="The customer refund request was declined")
+
+        if get_order_refund(connection, order_id) is None:
+            try:
+                session = client.v1.checkout.sessions.retrieve(order["stripe_session_id"]).to_dict()
+            except stripe.StripeError as error:
+                raise HTTPException(status_code=502, detail="Could not verify the Stripe payment") from error
+            intent = session.get("payment_intent")
+            if (
+                session.get("id") != order["stripe_session_id"]
+                or session.get("livemode") is not False
+                or session.get("payment_status") != "paid"
+                or session.get("amount_total") != order["total_cents"]
+                or session.get("currency") != CHECKOUT_CURRENCY
+                or not isinstance(intent, str)
+                or not intent.startswith("pi_")
+            ):
+                raise HTTPException(status_code=409, detail="Stripe payment does not match this order")
+
+            connection.execute(
+                """
+                INSERT INTO order_refunds (order_id, request_key, payment_intent_id, amount_cents)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (order_id, uuid4(), intent, order["total_cents"]),
+            )
+
+        if refund_request and refund_request["status"] == "pending":
+            connection.execute(
+                """
+                UPDATE refund_requests SET status = 'approved', reviewed_at = CURRENT_TIMESTAMP
+                WHERE order_id = %s
+                """,
+                (order_id,),
+            )
+
+    return submit_or_refresh_refund(client.v1.refunds, order_id)
+
+
+def submit_or_refresh_refund(refunds, order_id: int):
+    with get_connection() as connection:
+        request = connection.execute(
+            "SELECT * FROM order_refunds WHERE order_id = %s FOR UPDATE", (order_id,),
+        ).fetchone()
+        if request["status"] in {"succeeded", "failed", "canceled"}:
+            return get_order_refund(connection, order_id)
+
+        refund_id = request["stripe_refund_id"]
+        try:
+            if refund_id:
+                refund = refunds.retrieve(refund_id).to_dict()
+            else:
+                if datetime.now(timezone.utc) - request["created_at"] >= CHECKOUT_CREATION_WINDOW:
+                    raise HTTPException(status_code=409, detail="Refund requires reconciliation in Stripe")
+                refund = refunds.create(
+                    {
+                        "payment_intent": request["payment_intent_id"],
+                        "amount": request["amount_cents"],
+                        "metadata": {"cartflow_refund_key": str(request["request_key"])},
+                    },
+                    options={"idempotency_key": f"cartflow-refund-{request['request_key']}"},
+                ).to_dict()
+        except stripe.StripeError as error:
+            raise HTTPException(status_code=502, detail="Refund status is uncertain. Try again to check Stripe.") from error
+
+        save_stripe_refund(connection, request, refund, expected_id=refund_id)
+        return get_order_refund(connection, order_id)
+
+
+def apply_stripe_refund_event(event_refund):
+    metadata = event_refund.get("metadata") or {}
+    try:
+        request_key = UUID(metadata.get("cartflow_refund_key", ""))
+    except (TypeError, ValueError):
+        return
+
+    with get_connection() as connection:
+        request = connection.execute(
+            "SELECT * FROM order_refunds WHERE request_key = %s FOR UPDATE",
+            (request_key,),
+        ).fetchone()
+        if request is None:
+            return
+        refund_id = event_refund.get("id")
+        if not refund_id or request["stripe_refund_id"] not in (None, refund_id):
+            raise HTTPException(status_code=409, detail="Stripe refund does not match this order")
+
+        # Stripe can deliver events out of order. Read current state while
+        # holding the same lock used by merchant requests and other events.
+        key, _, _ = stripe_settings()
+        client = stripe.StripeClient(key, http_client=stripe.RequestsClient(timeout=10))
+        try:
+            refund = client.v1.refunds.retrieve(refund_id).to_dict()
+        except stripe.StripeError as error:
+            raise HTTPException(status_code=502, detail="Could not read Stripe refund") from error
+        save_stripe_refund(connection, request, refund, expected_id=refund_id)
+
+
+def save_stripe_refund(connection, request, refund, *, expected_id):
+    status = refund.get("status")
+    refund_id = refund.get("id")
+    if (
+        not refund_id
+        or (expected_id is not None and refund_id != expected_id)
+        or refund.get("amount") != request["amount_cents"]
+        or refund.get("currency") != CHECKOUT_CURRENCY
+        or refund.get("payment_intent") != request["payment_intent_id"]
+        or (refund.get("metadata") or {}).get("cartflow_refund_key") != str(request["request_key"])
+        or status not in {"pending", "requires_action", "succeeded", "failed", "canceled"}
+    ):
+        raise HTTPException(status_code=409, detail="Stripe refund does not match this order")
+
+    if refund_id == request["stripe_refund_id"] and status == request["status"]:
+        return
+
+    connection.execute(
+        """
+        UPDATE order_refunds
+        SET stripe_refund_id = %s, status = %s, updated_at = CURRENT_TIMESTAMP
+        WHERE order_id = %s
+        """,
+        (refund_id, status, request["order_id"]),
+    )
 
 
 @app.get("/analytics/summary", dependencies=[Depends(require_merchant)])
@@ -541,6 +795,13 @@ def get_analytics_summary():
                 COALESCE(SUM(total_cents), 0) AS total_sales_cents
             FROM orders
             WHERE status IN ('placed', 'paid')
+            """
+        ).fetchone()
+
+        refunds = connection.execute(
+            """
+            SELECT COALESCE(SUM(amount_cents), 0) AS refunded_cents
+            FROM order_refunds WHERE status = 'succeeded'
             """
         ).fetchone()
 
@@ -625,6 +886,10 @@ def get_analytics_summary():
         "totals": {
             **totals,
             "units_sold": units["units_sold"],
+        },
+        "refunds": {
+            **refunds,
+            "net_sales_cents": totals["total_sales_cents"] - refunds["refunded_cents"],
         },
         "top_products": top_products,
         "daily_sales": daily_sales,
