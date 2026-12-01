@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatMoney } from './money'
 import AnalyticsDashboard from './AnalyticsDashboard'
@@ -23,12 +23,27 @@ type Order = {
 }
 
 type OrderList = {
-  orders: (Order & { needs_attention: boolean; refund_request_status: RefundRequest['status'] | null })[]
+  orders: (Order & { needs_attention: boolean; refund_request_status: RefundRequest['status'] | null; refund_status: RefundStatus | null })[]
   currency: string
   next_before_id: number | null
 }
 
-type Refund = { amount_cents: number; status: string; updated_at: string }
+const refundStatuses = {
+  requested: 'Refund submitted',
+  pending: 'Refund pending',
+  requires_action: 'Refund needs action',
+  succeeded: 'Refunded',
+  failed: 'Refund failed',
+  canceled: 'Refund canceled',
+}
+
+type RefundStatus = keyof typeof refundStatuses
+type Refund = { amount_cents: number; status: RefundStatus; updated_at: string }
+
+function OrderStatus({ status, refundStatus }: { status: Status; refundStatus?: RefundStatus | null }) {
+  const display = refundStatus === 'succeeded' ? 'refunded' : status
+  return <span className={`status-pill status-${display}`}>{display === 'refunded' ? 'Refunded' : statuses[display]}</span>
+}
 
 type OrderDetail = Order & {
   refund: Refund | null
@@ -60,10 +75,11 @@ async function merchantRequest<T>(path: string, key: string, signal: AbortSignal
   return response.json()
 }
 
-function MerchantOrderDetail({ id, accessKey, close }: {
+function MerchantOrderDetail({ id, accessKey, close, onRefundChange }: {
   id: number
   accessKey: string
   close: () => void
+  onRefundChange: (order: OrderDetail) => void
 }) {
   const [order, setOrder] = useState<OrderDetail | null>(null)
   const [confirmRefund, setConfirmRefund] = useState(false)
@@ -94,18 +110,23 @@ function MerchantOrderDetail({ id, accessKey, close }: {
         throw new Error(typeof result.detail === 'string' ? result.detail : 'Could not check refund.')
       }
       if (action === 'refund-request/decline') {
-        setOrder((current) => current && { ...current, refund_request: result })
+        const detail = { ...order, refund_request: result }
+        setOrder(detail)
+        onRefundChange(detail)
       } else {
         const detail = await merchantRequest<OrderDetail>(
           `/${id}`, accessKey, AbortSignal.timeout(10000),
         )
         setOrder(detail)
+        onRefundChange(detail)
       }
     } catch (failure) {
       setRefundError(failure instanceof Error ? failure.message : 'Could not update the refund.')
       // Approval may already have been recorded even if Stripe's reply was lost.
       try {
-        setOrder(await merchantRequest<OrderDetail>(`/${id}`, accessKey, AbortSignal.timeout(10000)))
+        const detail = await merchantRequest<OrderDetail>(`/${id}`, accessKey, AbortSignal.timeout(10000))
+        setOrder(detail)
+        onRefundChange(detail)
       } catch {
         // Keep the last visible order and the original error.
       }
@@ -125,7 +146,7 @@ function MerchantOrderDetail({ id, accessKey, close }: {
       {order && (
         <>
           <dl>
-            <dt>Status</dt><dd>{statuses[order.status]}</dd>
+            <dt>Status</dt><dd><OrderStatus status={order.status} refundStatus={order.refund?.status} /></dd>
             <dt>Created</dt><dd>{formatDate(order.created_at)}</dd>
             {order.paid_at && <><dt>Paid</dt><dd>{formatDate(order.paid_at)}</dd></>}
             <dt>Stripe session</dt><dd>{order.stripe_session_id ?? 'Unavailable'}</dd>
@@ -149,7 +170,7 @@ function MerchantOrderDetail({ id, accessKey, close }: {
             )}
             {order.refund && (
               <p role="status">
-                {formatMoney(order.refund.amount_cents, order.currency)} &middot; {order.refund.status.replaceAll('_', ' ')}
+                {formatMoney(order.refund.amount_cents, order.currency)} &middot; {refundStatuses[order.refund.status]}
               </p>
             )}
             {refundError && <p role="alert">{refundError}</p>}
@@ -235,6 +256,18 @@ export default function MerchantPage() {
     setCursors([])
   }
 
+  const updateOrderRow = useCallback((detail: OrderDetail) => {
+    setList((current) => current && {
+      ...current,
+      orders: current.orders.flatMap((row) => {
+        if (row.id !== detail.id) return [row]
+        const review = detail.refund_request?.status ?? null
+        if (refundReview && review !== 'pending') return []
+        return [{ ...row, refund_status: detail.refund?.status ?? null, refund_request_status: review }]
+      }),
+    })
+  }, [refundReview])
+
   const next = list?.next_before_id
   return (
     <main className="merchant-page">
@@ -301,7 +334,10 @@ export default function MerchantPage() {
                       <tr key={order.id}>
                         <td><button type="button" onClick={() => setSelected(order.id)}>#{order.id}</button></td>
                         <td>
-                          <span className={`status-pill status-${order.status}`}>{statuses[order.status]}</span>
+                          <OrderStatus status={order.status} refundStatus={order.refund_status} />
+                          {order.refund_status && order.refund_status !== 'succeeded' && (
+                            <small className="merchant-attention">{refundStatuses[order.refund_status]}</small>
+                          )}
                           {order.refund_request_status === 'pending' && (
                             <small className="merchant-attention">Refund requested</small>
                           )}
@@ -331,7 +367,13 @@ export default function MerchantPage() {
           </>
         )}
         {selected !== null && (
-          <MerchantOrderDetail key={selected} id={selected} accessKey={accessKey} close={() => setSelected(null)} />
+          <MerchantOrderDetail
+            key={selected}
+            id={selected}
+            accessKey={accessKey}
+            close={() => setSelected(null)}
+            onRefundChange={updateOrderRow}
+          />
         )}
         </>
       )}

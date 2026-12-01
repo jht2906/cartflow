@@ -61,7 +61,7 @@ code { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; 
   font-weight: 700;
 }
 
-.status-paid { color: #21543b; background: #deefe0; }
+.status-paid, .status-refunded { color: #21543b; background: #deefe0; }
 .status-pending_payment { color: #77521f; background: #f8ecd4; }
 .status-expired { color: #863c30; background: #f7e7e1; }
 

@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import OrderPage from './OrderPage'
 import MerchantPage from './MerchantPage'
+import ShopHeader from './ShopHeader'
+import OrderHistory from './OrderHistory'
+import { rememberCustomerOrder } from './customerOrders'
 import { formatMoney } from './money'
 import './Cart.css'
 
@@ -24,7 +27,9 @@ async function fetchProducts(signal?: AbortSignal): Promise<Product[]> {
 }
 
 function App() {
-  if (window.location.pathname.replace(/\/$/, '') === '/merchant') return <MerchantPage />
+  const path = window.location.pathname.replace(/\/$/, '')
+  if (path === '/merchant') return <MerchantPage />
+  if (path === '/orders') return <><ShopHeader current="orders" /><OrderHistory /></>
 
   const params = new URLSearchParams(window.location.search)
   const pathOrderId = /^\/order\/([1-9][0-9]*)\/?$/.exec(window.location.pathname)?.[1]
@@ -32,13 +37,12 @@ function App() {
     (params.has('checkout_cancelled') ? sessionStorage.getItem('cartflow-order') : null)
 
   if (orderId && /^[1-9][0-9]*$/.test(orderId)) {
-    return <OrderPage orderId={orderId} />
+    return <><ShopHeader current="orders" /><OrderPage orderId={orderId} /></>
   }
   return <Storefront />
 }
 
 function Storefront() {
-  const latestOrder = sessionStorage.getItem('cartflow-order') ?? sessionStorage.getItem('cartflow-last-order')
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -166,7 +170,7 @@ function Storefront() {
       const checkout = await response.json()
       const orderId = String(checkout.order_id)
       sessionStorage.setItem('cartflow-order', orderId)
-      sessionStorage.setItem(`cartflow-order-key:${orderId}`, idempotencyKey)
+      rememberCustomerOrder(orderId, idempotencyKey)
       if (checkout.checkout_url) {
         window.location.assign(checkout.checkout_url)
       } else {
@@ -190,16 +194,7 @@ function Storefront() {
 
   return (
     <>
-      <header className="shop-header">
-        <div className="site-width shop-nav">
-          <a className="wordmark" href="/">CartFlow<span>.</span></a>
-          <nav aria-label="Store navigation">
-            {latestOrder && <a href={`/order/${latestOrder}`}>Latest order</a>}
-            <a href="/merchant">Merchant</a>
-            <a className="nav-cart" href="#cart">Cart <span>{itemCount}</span></a>
-          </nav>
-        </div>
-      </header>
+      <ShopHeader current="shop" cartCount={itemCount} />
       <main className="site-width shop-main">
         <section className="shop-hero" aria-labelledby="shop-title">
           <div>
@@ -311,7 +306,7 @@ function Storefront() {
         </div>
       </main>
       <footer className="shop-footer">
-        <div className="site-width"><a className="wordmark" href="/">CartFlow<span>.</span></a><span>Sandbox payments only</span></div>
+        <div className="site-width"><a className="wordmark" href="/">CartFlow<span>.</span></a><nav aria-label="Store information"><span>Sandbox payments only</span><a href="/merchant">Merchant dashboard</a></nav></div>
       </footer>
     </>
   )

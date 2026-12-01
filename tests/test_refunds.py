@@ -230,6 +230,9 @@ def test_customer_request_is_private_and_merchant_approval_issues_refund(
     assert paid_receipt["refund_request"]["status"] == "approved"
     assert paid_receipt["refund_request"]["reviewed_at"]
     assert paid_receipt["refund"]["status"] == "succeeded"
+    row = client.get("/merchant/orders", headers=merchant).json()["orders"][0]
+    assert row["status"] == "paid"
+    assert row["refund_status"] == "succeeded"
     assert client.post(f"{merchant_path}/refund-request/decline", headers=merchant).status_code == 409
     assert client.get("/merchant/orders?refund_review=true", headers=merchant).json()["orders"] == []
 

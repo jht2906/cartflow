@@ -1,28 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { RefundRequest } from './refundRequest'
+import type { CustomerOrder } from './customerOrders'
+import { getCustomerOrder, getCustomerOrderKey } from './customerOrders'
 import { refundRequestLabels } from './refundRequest'
 import { formatMoney } from './money'
 import './OrderPage.css'
-
-type Order = {
-  id: number
-  status: 'pending_payment' | 'paid' | 'expired' | 'placed'
-  total_cents: number
-  currency: string
-  created_at: string
-  paid_at: string | null
-  refund: { amount_cents: number; status: string } | null
-  checkout_url: string | null
-  refund_request: RefundRequest | null
-  can_request_refund: boolean
-  items: {
-    product_id: number
-    name: string
-    quantity: number
-    unit_price_cents: number
-  }[]
-}
 
 const statuses = {
   pending_payment: 'Payment pending',
@@ -49,7 +31,7 @@ function clearCheckout(orderId: string, key: string | null, clearCart: boolean) 
 }
 
 export default function OrderPage({ orderId }: { orderId: string }) {
-  const [order, setOrder] = useState<Order | null>(null)
+  const [order, setOrder] = useState<CustomerOrder | null>(null)
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(true)
   const [refresh, setRefresh] = useState(0)
@@ -59,7 +41,7 @@ export default function OrderPage({ orderId }: { orderId: string }) {
 
   async function requestRefund(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const key = sessionStorage.getItem(`cartflow-order-key:${orderId}`)
+    const key = getCustomerOrderKey(orderId)
     if (!key || submittingRefund || !reason.trim()) return
     setSubmittingRefund(true)
     setRefundRequestError('')
@@ -88,28 +70,14 @@ export default function OrderPage({ orderId }: { orderId: string }) {
     }
     const controller = new AbortController()
     let timer: number | undefined
-    let accessKey = sessionStorage.getItem(`cartflow-order-key:${orderId}`)
-    if (!accessKey && sessionStorage.getItem('cartflow-order') === orderId) {
-      const previousAttempt = JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null')
-      accessKey = previousAttempt?.key ?? null
-      if (accessKey) sessionStorage.setItem(`cartflow-order-key:${orderId}`, accessKey)
-    }
+    const accessKey = getCustomerOrderKey(orderId)
 
     async function loadOrder(remaining: number) {
       try {
-        const response = await fetch(`/api/orders/${orderId}`, {
-          signal: controller.signal,
-          cache: 'no-store',
-          headers: accessKey ? { 'Order-Access-Key': accessKey } : {},
-        })
-        if (response.status === 404) {
-          throw new Error('Order unavailable. Open it in the browser tab where you checked out.')
-        }
-        if (!response.ok) throw new Error('Could not load this order. Try again.')
-        const current: Order = await response.json()
+        const current = await getCustomerOrder(orderId, controller.signal)
+        if (!current) throw new Error('Order unavailable in this browser.')
         if (controller.signal.aborted) return
         setOrder(current)
-        sessionStorage.setItem('cartflow-last-order', orderId)
         if (current.status === 'pending_payment' && remaining > 0) {
           timer = window.setTimeout(() => void loadOrder(remaining - 1), 1500)
           return
@@ -151,7 +119,7 @@ export default function OrderPage({ orderId }: { orderId: string }) {
 
   return (
     <main className="order-page">
-      <a className="back-link" href="/">&#8592; Back to shop</a>
+      <a className="back-link" href="/orders">&#8592; Back to my orders</a>
       <h1>Order #{orderId}</h1>
       {!order && checking && <p role="status">Loading order...</p>}
       {error && <p role="alert">{error}</p>}

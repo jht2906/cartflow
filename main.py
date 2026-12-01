@@ -563,8 +563,10 @@ def list_merchant_orders(
             """
             SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
                    (o.status = 'pending_payment' AND o.created_at <= %s) AS needs_attention,
-                   r.status AS refund_request_status
-            FROM orders AS o LEFT JOIN refund_requests AS r ON r.order_id = o.id
+                   r.status AS refund_request_status, f.status AS refund_status
+            FROM orders AS o
+            LEFT JOIN refund_requests AS r ON r.order_id = o.id
+            LEFT JOIN order_refunds AS f ON f.order_id = o.id
             WHERE (%s::TEXT IS NULL OR o.status = %s)
               AND (%s::BIGINT IS NULL OR o.id < %s)
               AND (NOT %s OR r.status = 'pending')

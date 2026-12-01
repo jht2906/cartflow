@@ -1,0 +1,22 @@
+.history-page { max-width: 58rem; padding-block: clamp(1.75rem, 5vw, 3rem) 4rem; }
+.history-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 1.25rem; }
+.history-heading h1 { margin: 0 0 0.45rem; }
+.history-heading p, .history-card p { margin: 0; color: var(--text); }
+.history-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+.history-filters .button { min-height: 2.35rem; font-size: 0.86rem; }
+.history-filters .button[aria-pressed="true"] { background: var(--accent); color: var(--surface); border-color: var(--accent); }
+.history-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.7rem; }
+.history-card, .history-empty { background: var(--surface); border: 1px solid var(--border); border-radius: 0.85rem; padding: 1.15rem; }
+.history-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.75rem 1rem; }
+.history-card h2 { margin: 0 0 0.35rem; font-size: 1.2rem; }
+.history-card .history-products { margin-top: 0.45rem; overflow-wrap: anywhere; }
+.history-summary { display: grid; justify-items: end; gap: 0.35rem; }
+.history-summary .status-pill { margin: 0; }
+.history-summary .button { min-height: 2.2rem; font-size: 0.85rem; }
+.history-note { color: var(--text); }
+.shop-nav a[aria-current="page"] { font-weight: 750; text-decoration: underline; }
+.shop-footer nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.65rem 1rem; }
+@media (max-width: 34rem) {
+  .history-card { grid-template-columns: 1fr; }
+  .history-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+}

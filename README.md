@@ -79,7 +79,7 @@ cd frontend
 npm run dev
 ```
 
-Open `http://localhost:5173` and check out with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC. On return, look for **Payment confirmed** on the receipt. Open **Merchant > Sales** with the merchant access key to see the sale. Use the same browser tab to reopen a Stripe receipt, since the tab holds its order access key.
+Open `http://localhost:5173` and check out with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC. On return, look for **Payment confirmed** on the receipt. Open **Merchant > Sales** with the merchant access key to see the sale. Open **My orders** to see order history, payment status, and refunds. This single-customer demo saves each receipt key in this browser, so history is available across tabs and browser restarts. Older receipts appear if their keys are still in the original checkout tab. The customer order data functions in `frontend/src/customerOrders.ts` can be replaced with an account-backed API when sign-in is added.
 
 ### Refund a sandbox payment
 
