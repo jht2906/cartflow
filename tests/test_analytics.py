@@ -124,7 +124,11 @@ def test_legacy_order_remains_readable_and_counted(order_test_client):
             "INSERT INTO orders (status, total_cents) VALUES ('placed', 5900) RETURNING id"
         ).fetchone()
 
-    saved = order_test_client.get(f"/orders/{order['id']}")
+    assert order_test_client.get(f"/orders/{order['id']}").status_code == 404
+    saved = order_test_client.get(
+        f"/merchant/orders/{order['id']}",
+        headers={"Merchant-Access-Key": os.environ["MERCHANT_ACCESS_KEY"]},
+    )
     assert saved.status_code == 200
     assert saved.json()["status"] == "placed"
     assert order_test_client.get("/analytics/summary", headers={"Merchant-Access-Key": os.environ["MERCHANT_ACCESS_KEY"]}).json()["totals"]["order_count"] == 1

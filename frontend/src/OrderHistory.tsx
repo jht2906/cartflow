@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { listCustomerOrders } from './customerOrders'
-import type { CustomerOrder } from './customerOrders'
+import { listAccountOrders, listBrowserOrders } from './customerOrders'
+import type { OrderSummary } from './customerOrders'
+import type { Customer } from './customerSession'
 import { formatMoney } from './money'
 import './OrderHistory.css'
 
@@ -16,7 +17,7 @@ type Filter = typeof filters[number]['id']
 
 const dates = new Intl.DateTimeFormat('en-SG', { dateStyle: 'medium', timeZone: 'Asia/Singapore' })
 
-function orderStatus(order: CustomerOrder) {
+function orderStatus(order: OrderSummary) {
   if (order.refund?.status === 'succeeded') return { label: 'Refunded', tone: 'refunded', filter: 'refunds' }
   if (order.refund?.status === 'failed' || order.refund?.status === 'canceled') {
     return { label: order.refund.status === 'failed' ? 'Refund failed' : 'Refund canceled', tone: 'expired', filter: 'refunds' }
@@ -36,26 +37,60 @@ function orderStatus(order: CustomerOrder) {
   return { label: 'Paid', tone: 'paid', filter: 'paid' }
 }
 
-export default function OrderHistory() {
-  const [result, setResult] = useState<Awaited<ReturnType<typeof listCustomerOrders>> | null>(null)
+type HistoryResult = { orders: OrderSummary[]; unavailable: number; next: number | null }
+
+export default function OrderHistory({ customer }: { customer: Customer | null | undefined }) {
+  const [result, setResult] = useState<HistoryResult | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [refresh, setRefresh] = useState(0)
+  const [before, setBefore] = useState<number>()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const signedIn = !!customer
+  const sessionReady = customer !== undefined
 
   useEffect(() => {
+    if (!sessionReady) return
     const controller = new AbortController()
     async function load() {
-      const history = await listCustomerOrders(controller.signal)
-      if (!controller.signal.aborted) setResult(history)
+      try {
+        const [account, browser] = await Promise.all([
+          signedIn
+            ? listAccountOrders(controller.signal, before)
+            : { orders: [], next_before_id: null },
+          before === undefined
+            ? listBrowserOrders(controller.signal)
+            : { orders: [], unavailable: 0 },
+        ])
+        if (controller.signal.aborted) return
+        setResult((previous) => {
+          const startingOrders = before === undefined ? browser.orders : previous?.orders ?? []
+          const byId = new Map(startingOrders.map((order) => [order.id, order]))
+          for (const order of account.orders) byId.set(order.id, order)
+          const orders = [...byId.values()].sort((a, b) => b.id - a.id)
+          return { orders, unavailable: before === undefined ? browser.unavailable : previous?.unavailable ?? 0,
+            next: account.next_before_id }
+        })
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setError(failure instanceof Error ? failure.message : 'Could not load orders.')
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
     }
     void load()
     return () => controller.abort()
-  }, [refresh])
+  }, [before, refresh, sessionReady, signedIn])
 
   const orders = result?.orders ?? []
   const shown = filter === 'all' ? orders : orders.filter((order) => orderStatus(order).filter === filter)
 
   function refreshOrders() {
     setResult(null)
+    setError('')
+    setLoading(true)
+    setBefore(undefined)
     setRefresh((value) => value + 1)
   }
 
@@ -66,7 +101,7 @@ export default function OrderHistory() {
           <h1>My orders</h1>
           <p>View purchases and track payments and refunds.</p>
         </div>
-        <button type="button" className="button button-secondary" disabled={!result} onClick={refreshOrders}>
+        <button type="button" className="button button-secondary" disabled={loading} onClick={refreshOrders}>
           Refresh orders
         </button>
       </div>
@@ -80,7 +115,14 @@ export default function OrderHistory() {
           ))}
         </div>
       )}
-      {!result && <p role="status">Loading orders...</p>}
+      {loading && <p role="status">Loading orders...</p>}
+      {error && <p role="alert">{error}</p>}
+      {customer === null && (
+        <p className="history-note">
+          <a href="/account?return_to=%2Forders">Sign in</a> to see your account orders.
+          Earlier guest receipts can still appear on this browser.
+        </p>
+      )}
       {!!result?.unavailable && (
         <p role="status" className="history-note">
           {result.unavailable === 1 ? 'One saved order could' : `${result.unavailable} saved orders could`} not be loaded. Try refreshing.
@@ -89,7 +131,7 @@ export default function OrderHistory() {
       {result && orders.length === 0 && result.unavailable === 0 && (
         <section className="history-empty">
           <h2>No orders yet</h2>
-          <p>Orders placed in this browser will appear here.</p>
+          <p>Orders you place while signed in will appear here.</p>
           <a href="/" className="button button-primary">Browse the shop</a>
         </section>
       )}
@@ -117,6 +159,14 @@ export default function OrderHistory() {
             )
           })}
         </ul>
+      )}
+      {result?.next != null && (
+        <button type="button" className="button button-secondary history-more" disabled={loading} onClick={() => {
+          setError('')
+          setLoading(true)
+          setBefore(result.next ?? undefined)
+          setRefresh((value) => value + 1)
+        }}>Load older orders</button>
       )}
     </main>
   )

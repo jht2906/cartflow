@@ -26,7 +26,7 @@ Screenshots use sample sandbox data.
 
 ![My orders showing a refunded purchase and a paid purchase, with status filters](docs/screenshots/my-orders.png)
 
-This single-customer demo saves private receipt keys in the browser so history works across tabs. The customer-order data module can later use a signed-in account API while keeping the same UI.
+New checkouts require a customer account. Orders are assigned to that account and are available from **My orders** after signing in on another device. Earlier guest receipts remain readable with their original browser-saved keys until those keys are cleared. Historical records without a receipt key are available to merchants only.
 
 ## Engineering decisions
 
@@ -89,7 +89,15 @@ cd frontend
 npm run dev
 ```
 
-Open `http://localhost:5173` and check out with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC. On return, look for **Payment confirmed** on the receipt. Open **Merchant > Sales** with the merchant access key to see the sale. Open **My orders** to see order history, payment status, and refunds. This single-customer demo saves each receipt key in this browser, so history is available across tabs and browser restarts. Older receipts appear if their keys are still in the original checkout tab. The customer order data functions in `frontend/src/customerOrders.ts` can be replaced with an account-backed API when sign-in is added.
+Open `http://localhost:5173`, add an item to the cart, and create a customer
+account or sign in before checking out. The cart stays in the browser tab.
+Pay with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC.
+On return, look for **Payment confirmed**. Open **My orders** for customer
+history or **Merchant > Sales** with the merchant access key for sales data.
+
+Apply migration 007 to existing databases. This account flow uses revocable
+cookie sessions and requires HTTPS for public deployments. Account email
+verification, password recovery, and login throttling are not implemented.
 
 ### Refund a sandbox payment
 

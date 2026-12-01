@@ -3,7 +3,9 @@ import OrderPage from './OrderPage'
 import MerchantPage from './MerchantPage'
 import ShopHeader from './ShopHeader'
 import OrderHistory from './OrderHistory'
-import { rememberCustomerOrder } from './customerOrders'
+import AccountPage from './AccountPage'
+import { useCustomerSession } from './customerSession'
+import type { Customer } from './customerSession'
 import { formatMoney } from './money'
 import './Cart.css'
 
@@ -14,7 +16,7 @@ type Product = {
   stock: number
 }
 
-type CheckoutAttempt = { payload: string; key: string }
+type CheckoutAttempt = { payload: string; key: string; customerId?: number }
 
 function availableQuantity(product: Product) {
   return Math.min(product.stock, 1000)
@@ -29,7 +31,17 @@ async function fetchProducts(signal?: AbortSignal): Promise<Product[]> {
 function App() {
   const path = window.location.pathname.replace(/\/$/, '')
   if (path === '/merchant') return <MerchantPage />
-  if (path === '/orders') return <><ShopHeader current="orders" /><OrderHistory /></>
+  return <CustomerApp path={path} />
+}
+
+function CustomerApp({ path }: { path: string }) {
+  const customer = useCustomerSession()
+  if (path === '/account') {
+    return <><ShopHeader current="account" signedIn={!!customer} /><AccountPage customer={customer} /></>
+  }
+  if (path === '/orders') {
+    return <><ShopHeader current="orders" signedIn={!!customer} /><OrderHistory customer={customer} /></>
+  }
 
   const params = new URLSearchParams(window.location.search)
   const pathOrderId = /^\/order\/([1-9][0-9]*)\/?$/.exec(window.location.pathname)?.[1]
@@ -37,12 +49,12 @@ function App() {
     (params.has('checkout_cancelled') ? sessionStorage.getItem('cartflow-order') : null)
 
   if (orderId && /^[1-9][0-9]*$/.test(orderId)) {
-    return <><ShopHeader current="orders" /><OrderPage orderId={orderId} /></>
+    return <><ShopHeader current="orders" signedIn={!!customer} /><OrderPage orderId={orderId} customer={customer} /></>
   }
-  return <Storefront />
+  return <Storefront customer={customer} />
 }
 
-function Storefront() {
+function Storefront({ customer }: { customer: Customer | null | undefined }) {
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -120,14 +132,20 @@ function Storefront() {
   })
   const overLimit = cartItems.some((item) => item.quantity > availableQuantity(item))
   // A retry may already hold these units if the previous response was lost.
-  const needsAdjustment = overLimit && checkoutAttempt?.payload !== payload
+  const matchingAttempt = checkoutAttempt?.payload === payload && checkoutAttempt.customerId === customer?.id
+  const needsAdjustment = overLimit && !matchingAttempt
 
   async function checkout() {
     if (cartItems.length === 0 || checkingOut || needsAdjustment) return
 
-    const attempt = checkoutAttempt?.payload === payload
+    if (!customer) {
+      window.location.assign('/account?return_to=%2F%23cart')
+      return
+    }
+
+    const attempt = matchingAttempt && checkoutAttempt
       ? checkoutAttempt
-      : { payload, key: crypto.randomUUID() }
+      : { payload, key: crypto.randomUUID(), customerId: customer.id }
     setCheckoutAttempt(attempt)
     sessionStorage.setItem('cartflow-attempt', JSON.stringify(attempt))
     const idempotencyKey = attempt.key
@@ -141,10 +159,15 @@ function Storefront() {
         headers: {
           'Content-Type': 'application/json',
           'Idempotency-Key': idempotencyKey,
+          'Checkout-Customer-Id': String(customer.id),
         },
         body: payload,
       })
 
+      if (response.status === 401) {
+        window.location.assign('/account?return_to=%2F%23cart')
+        return
+      }
       if (!response.ok) {
         const body = await response.json()
         if (response.status === 409 && body.detail?.code === 'insufficient_stock') {
@@ -170,7 +193,6 @@ function Storefront() {
       const checkout = await response.json()
       const orderId = String(checkout.order_id)
       sessionStorage.setItem('cartflow-order', orderId)
-      rememberCustomerOrder(orderId, idempotencyKey)
       if (checkout.checkout_url) {
         window.location.assign(checkout.checkout_url)
       } else {
@@ -194,7 +216,7 @@ function Storefront() {
 
   return (
     <>
-      <ShopHeader current="shop" cartCount={itemCount} />
+      <ShopHeader current="shop" cartCount={itemCount} signedIn={!!customer} />
       <main className="site-width shop-main">
         <section className="shop-hero" aria-labelledby="shop-title">
           <div>
@@ -296,8 +318,8 @@ function Storefront() {
                   <strong>Stripe sandbox</strong> · No real charge. Use <code>4242 4242 4242 4242</code>,
                   any future expiry date, and any three-digit CVC.
                 </p>
-                <button className="button button-primary cart-checkout" onClick={checkout} disabled={checkingOut || needsAdjustment} aria-describedby="cart-test-details">
-                  {checkingOut ? 'Starting checkout...' : 'Checkout'}
+                <button className="button button-primary cart-checkout" onClick={checkout} disabled={checkingOut || needsAdjustment || customer === undefined} aria-describedby="cart-test-details">
+                  {checkingOut ? 'Starting checkout...' : customer ? 'Checkout' : 'Sign in to check out'}
                 </button>
               </>
             )}

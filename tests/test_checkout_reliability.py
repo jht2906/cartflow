@@ -55,11 +55,12 @@ def database_state():
     }
 
 
-def simultaneous_purchases(keys):
+def simultaneous_purchases(keys, token):
     barrier = Barrier(2)
 
     def purchase(key):
         with TestClient(main.app) as client:
+            client.cookies.set(main.customer_accounts.COOKIE, token)
             barrier.wait(timeout=10)
 
             return client.post(
@@ -84,7 +85,7 @@ def test_competing_purchases_cannot_oversell(order_test_client, stripe_checkout)
     set_keyboard_stock(1)
 
     responses = simultaneous_purchases(
-        [str(uuid4()), str(uuid4())]
+        [str(uuid4()), str(uuid4())], order_test_client.cookies.get(main.customer_accounts.COOKIE),
     )
 
     assert sorted(
@@ -104,7 +105,7 @@ def test_simultaneous_retries_create_one_order(order_test_client, stripe_checkou
     set_keyboard_stock(1)
     key = str(uuid4())
 
-    responses = simultaneous_purchases([key, key])
+    responses = simultaneous_purchases([key, key], order_test_client.cookies.get(main.customer_accounts.COOKIE))
 
     assert [response.status_code for response in responses] == [201, 201]
     assert responses[0].json() == responses[1].json()

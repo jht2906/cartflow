@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import type { Customer } from './customerSession'
 import type { CustomerOrder } from './customerOrders'
 import { getCustomerOrder, getCustomerOrderKey } from './customerOrders'
 import { refundRequestLabels } from './refundRequest'
@@ -19,18 +20,18 @@ const dateFormat = new Intl.DateTimeFormat('en-SG', {
   timeZone: 'Asia/Singapore',
 })
 
-function clearCheckout(orderId: string, key: string | null, clearCart: boolean) {
+function clearCheckout(orderId: string, key: string | null, customerId: number | undefined, clearCart: boolean) {
   if (sessionStorage.getItem('cartflow-order') !== orderId) return
 
   const attempt = JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null')
   sessionStorage.removeItem('cartflow-order')
-  if (attempt?.key === key) {
+  if (attempt && (attempt.key === key || (customerId !== undefined && attempt.customerId === customerId))) {
     sessionStorage.removeItem('cartflow-attempt')
     if (clearCart) sessionStorage.removeItem('cartflow-cart')
   }
 }
 
-export default function OrderPage({ orderId }: { orderId: string }) {
+export default function OrderPage({ orderId, customer }: { orderId: string; customer: Customer | null | undefined }) {
   const [order, setOrder] = useState<CustomerOrder | null>(null)
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(true)
@@ -42,13 +43,13 @@ export default function OrderPage({ orderId }: { orderId: string }) {
   async function requestRefund(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const key = getCustomerOrderKey(orderId)
-    if (!key || submittingRefund || !reason.trim()) return
+    if ((!key && !customer) || submittingRefund || !reason.trim()) return
     setSubmittingRefund(true)
     setRefundRequestError('')
     try {
       const response = await fetch(`/api/orders/${orderId}/refund-request`, {
         method: 'POST',
-        headers: { 'Order-Access-Key': key, 'Content-Type': 'application/json' },
+        headers: { ...(key ? { 'Order-Access-Key': key } : {}), 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason }),
       })
       const result = await response.json()
@@ -64,7 +65,11 @@ export default function OrderPage({ orderId }: { orderId: string }) {
     }
   }
 
+  const customerId = customer?.id
+  const sessionReady = customer !== undefined
+
   useEffect(() => {
+    if (!sessionReady) return
     if (window.location.pathname !== `/order/${orderId}`) {
       window.history.replaceState(null, '', `/order/${orderId}`)
     }
@@ -83,7 +88,7 @@ export default function OrderPage({ orderId }: { orderId: string }) {
           return
         }
         if (current.status === 'paid' || current.status === 'expired') {
-          clearCheckout(orderId, accessKey, current.status === 'paid')
+          clearCheckout(orderId, accessKey, customerId, current.status === 'paid')
         }
         setChecking(false)
       } catch (failure) {
@@ -99,7 +104,7 @@ export default function OrderPage({ orderId }: { orderId: string }) {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [orderId, refresh])
+  }, [orderId, refresh, customerId, sessionReady])
 
   function checkAgain() {
     setChecking(true)
@@ -123,6 +128,11 @@ export default function OrderPage({ orderId }: { orderId: string }) {
       <h1>Order #{orderId}</h1>
       {!order && checking && <p role="status">Loading order...</p>}
       {error && <p role="alert">{error}</p>}
+      {error && customer === null && (
+        <a className="button button-secondary" href={`/account?return_to=${encodeURIComponent(`/order/${orderId}`)}`}>
+          Sign in to view your order
+        </a>
+      )}
       {order && (
         <>
           <section className="order-panel" aria-labelledby="order-status">

@@ -1,0 +1,9 @@
+.account-page { max-width: 34rem; padding-block: 2.5rem 4rem; }
+.account-panel { padding: 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.85rem; }
+.account-panel form { display: grid; gap: 0.8rem; margin-bottom: 0.8rem; }
+.account-panel label { display: grid; gap: 0.25rem; font-weight: 600; }
+.account-panel input { width: 100%; min-height: 2.65rem; padding: 0.45rem 0.65rem; border: 1px solid var(--accent-border); border-radius: 0.45rem; }
+.account-panel p { overflow-wrap: anywhere; }
+.account-panel form p { margin: 0; color: var(--text); }
+.account-panel form button { justify-self: start; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }

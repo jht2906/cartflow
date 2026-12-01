@@ -1,5 +1,7 @@
 from uuid import uuid4
 
+from fastapi.testclient import TestClient
+
 import main
 
 
@@ -43,11 +45,10 @@ def test_successful_order(order_test_client, stripe_checkout):
     assert checkout["status"] == "pending_payment"
 
     order_path = f"/orders/{checkout['order_id']}"
-    assert order_test_client.get(order_path).status_code == 404
-    assert order_test_client.get(
-        order_path, headers={"Order-Access-Key": str(uuid4())},
-    ).status_code == 404
-    saved_response = order_test_client.get(order_path, headers={"Order-Access-Key": key})
+    with TestClient(main.app) as anonymous:
+        assert anonymous.get(order_path).status_code == 404
+        assert anonymous.get(order_path, headers={"Order-Access-Key": key}).status_code == 404
+    saved_response = order_test_client.get(order_path)
     assert saved_response.status_code == 200
     assert saved_response.json()["total_cents"] == 14300
     assert [item["name"] for item in saved_response.json()["items"]] == ["Keyboard", "Mouse"]

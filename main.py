@@ -13,11 +13,13 @@ from psycopg.types.json import Jsonb
 
 from database import get_connection
 import merchant_ledger
+import customer_accounts
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 app = FastAPI(title="CartFlow API")
 CHECKOUT_CURRENCY = "sgd"
 CHECKOUT_CREATION_WINDOW = timedelta(hours=1)
+app.include_router(customer_accounts.router)
 
 class RefundRequestInput(BaseModel):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -87,7 +89,9 @@ def get_stock(product_id: int):
 
     return product
 
-def reserve_order(request: CreateOrderRequest, idempotency_key: UUID):
+def reserve_order(
+    request: CreateOrderRequest, idempotency_key: UUID, *, customer_id: int | None = None,
+):
     # Sorting means differently ordered lists of the same items
     # are recognised as the same purchase.
     items = sorted(request.items, key=lambda item: item.product_id)
@@ -95,6 +99,8 @@ def reserve_order(request: CreateOrderRequest, idempotency_key: UUID):
         "items": [item.model_dump() for item in items],
         "initial_status": "pending_payment",
     }
+    if customer_id is not None:
+        payload["customer_id"] = customer_id
 
     with get_connection() as connection:
         claimed = connection.execute(
@@ -185,11 +191,11 @@ def reserve_order(request: CreateOrderRequest, idempotency_key: UUID):
 
             order = connection.execute(
                 """
-                INSERT INTO orders (total_cents, status)
-                VALUES (%s, 'pending_payment')
+                INSERT INTO orders (total_cents, status, customer_id)
+                VALUES (%s, 'pending_payment', %s)
                 RETURNING id, status, total_cents, created_at
                 """,
-                (total_cents,),
+                (total_cents, customer_id),
             ).fetchone()
 
             for item in order_items:
@@ -297,9 +303,16 @@ def stripe_settings():
 
 
 @app.post("/checkout", status_code=201)
-def start_checkout(request: CreateOrderRequest, idempotency_key: UUID = Header()):
+def start_checkout(
+    request: CreateOrderRequest,
+    idempotency_key: UUID = Header(),
+    customer_id: int = Depends(customer_accounts.require_customer),
+    checkout_customer_id: int | None = Header(default=None),
+):
+    if checkout_customer_id is not None and checkout_customer_id != customer_id:
+        raise HTTPException(status_code=409, detail="Your signed-in account changed. Reload the cart before checking out.")
     key, _, origin = stripe_settings()
-    order = reserve_order(request, idempotency_key)
+    order = reserve_order(request, idempotency_key, customer_id=customer_id)
 
     # Serialize session creation per order. Stripe's idempotency key also
     # covers a lost API response or a failed local commit.
@@ -440,31 +453,33 @@ def apply_stripe_session(session, *, expired: bool):
 
 
 @app.get("/orders/{order_id}")
-def get_order(order_id: int, response: Response, order_access_key: UUID | None = Header(default=None)):
+def get_order(
+    order_id: int, response: Response, order_access_key: UUID | None = Header(default=None),
+    customer_id: int | None = Depends(customer_accounts.current_customer_id),
+):
     response.headers["Cache-Control"] = "private, no-store"
     with get_connection() as connection:
         order = connection.execute(
             """
             SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
-                   o.stripe_checkout_url, o.stripe_session_id IS NOT NULL AS has_stripe_session,
+                   o.customer_id, o.stripe_checkout_url,
+                   o.stripe_session_id IS NOT NULL AS has_stripe_session,
                    c.idempotency_key AS access_key
             FROM orders AS o
             LEFT JOIN checkout_requests AS c ON c.order_id = o.id
-                AND c.request_payload->>'initial_status' = 'pending_payment'
             WHERE o.id = %s
             """,
             (order_id,),
         ).fetchone()
 
-        if order is None or (
-            order["access_key"] is not None and order["access_key"] != order_access_key
-        ):
+        if order is None or not may_read_order(order, customer_id, order_access_key):
             raise HTTPException(status_code=404, detail="Order not found")
 
         items = fetch_order_items(connection, order_id)
         refund = get_order_refund(connection, order_id)
         refund_request = get_refund_request(connection, order_id)
 
+    owned = order.pop("customer_id") is not None
     has_access_key = order.pop("access_key") is not None
     has_stripe_session = order.pop("has_stripe_session")
     checkout_url = order.pop("stripe_checkout_url")
@@ -474,11 +489,52 @@ def get_order(order_id: int, response: Response, order_access_key: UUID | None =
         "refund": refund,
         "refund_request": refund_request,
         "can_request_refund": (
-            has_access_key and has_stripe_session and order["status"] == "paid"
+            (owned or has_access_key) and has_stripe_session and order["status"] == "paid"
             and order["total_cents"] > 0 and refund is None and refund_request is None
         ),
         "currency": CHECKOUT_CURRENCY.upper(),
         "checkout_url": checkout_url if order["status"] == "pending_payment" else None,
+    }
+
+
+def may_read_order(order, customer_id, order_access_key):
+    if order["customer_id"] is not None:
+        return order["customer_id"] == customer_id
+    return order["access_key"] is not None and order["access_key"] == order_access_key
+
+
+@app.get("/account/orders")
+def list_account_orders(
+    response: Response,
+    customer_id: int = Depends(customer_accounts.require_customer),
+    before_id: int | None = Query(default=None, gt=0),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    page_size = 25
+    with get_connection() as connection:
+        orders = connection.execute(
+            """
+            SELECT o.id, o.status, o.total_cents, o.created_at,
+                   CASE WHEN f.order_id IS NOT NULL THEN jsonb_build_object('status', f.status) END AS refund,
+                   CASE WHEN r.order_id IS NOT NULL THEN jsonb_build_object('status', r.status) END AS refund_request,
+                   COALESCE(items.data, '[]'::JSONB) AS items
+            FROM orders AS o
+            LEFT JOIN order_refunds AS f ON f.order_id = o.id
+            LEFT JOIN refund_requests AS r ON r.order_id = o.id
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(jsonb_build_object('name', p.name, 'quantity', i.quantity)
+                                 ORDER BY i.product_id) AS data
+                FROM order_items AS i JOIN products AS p ON p.id = i.product_id
+                WHERE i.order_id = o.id
+            ) AS items ON TRUE
+            WHERE o.customer_id = %s AND (%s::BIGINT IS NULL OR o.id < %s)
+            ORDER BY o.id DESC LIMIT %s
+            """,
+            (customer_id, before_id, before_id, page_size + 1),
+        ).fetchall()
+    return {
+        "orders": [{**order, "currency": CHECKOUT_CURRENCY.upper()} for order in orders[:page_size]],
+        "next_before_id": orders[page_size - 1]["id"] if len(orders) > page_size else None,
     }
 
 
@@ -496,20 +552,22 @@ def get_refund_request(connection, order_id: int):
 def request_order_refund(
     order_id: int, body: RefundRequestInput, response: Response,
     order_access_key: UUID | None = Header(default=None),
+    customer_id: int | None = Depends(customer_accounts.current_customer_id),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     with get_connection() as connection:
         order = connection.execute(
             """
-            SELECT o.status, o.total_cents, o.stripe_session_id
-            FROM orders AS o JOIN checkout_requests AS c ON c.order_id = o.id
-            WHERE o.id = %s AND c.idempotency_key = %s
-              AND c.request_payload->>'initial_status' = 'pending_payment'
+            SELECT o.status, o.total_cents, o.stripe_session_id, o.customer_id,
+                   c.idempotency_key AS access_key
+            FROM orders AS o LEFT JOIN checkout_requests AS c ON c.order_id = o.id
+                AND c.request_payload->>'initial_status' = 'pending_payment'
+            WHERE o.id = %s
             FOR UPDATE OF o
             """,
-            (order_id, order_access_key),
+            (order_id,),
         ).fetchone()
-        if order is None:
+        if order is None or not may_read_order(order, customer_id, order_access_key):
             raise HTTPException(status_code=404, detail="Order not found")
         existing = get_refund_request(connection, order_id)
         if existing:

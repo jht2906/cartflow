@@ -37,7 +37,7 @@ export function getCustomerOrderKey(orderId: string) {
   }
   if (sessionStorage.getItem('cartflow-order') === orderId) {
     const previousAttempt = JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null')
-    if (typeof previousAttempt?.key === 'string') {
+    if (typeof previousAttempt?.key === 'string' && previousAttempt.customerId === undefined) {
       rememberCustomerOrder(orderId, previousAttempt.key)
       return previousAttempt.key as string
     }
@@ -57,7 +57,23 @@ export async function getCustomerOrder(orderId: string, signal: AbortSignal): Pr
   return response.json()
 }
 
-export async function listCustomerOrders(signal: AbortSignal) {
+export type OrderSummary = Pick<CustomerOrder, 'id' | 'status' | 'total_cents' | 'currency' | 'created_at'> & {
+  items: Pick<CustomerOrder['items'][number], 'name' | 'quantity'>[]
+  refund: Pick<NonNullable<CustomerOrder['refund']>, 'status'> | null
+  refund_request: Pick<RefundRequest, 'status'> | null
+}
+
+export async function listAccountOrders(signal: AbortSignal, beforeId?: number): Promise<{
+  orders: OrderSummary[]
+  next_before_id: number | null
+}> {
+  const query = beforeId === undefined ? '' : `?before_id=${beforeId}`
+  const response = await fetch(`/api/account/orders${query}`, { signal, cache: 'no-store' })
+  if (!response.ok) throw new Error('Could not load account orders. Try refreshing.')
+  return response.json()
+}
+
+export async function listBrowserOrders(signal: AbortSignal) {
   const orderIds = new Set<string>()
   for (const storage of [localStorage, sessionStorage]) {
     for (let index = 0; index < storage.length; index += 1) {
@@ -72,7 +88,6 @@ export async function listCustomerOrders(signal: AbortSignal) {
     orderIds.add(activeOrder)
   }
 
-  // Keep this as the source boundary for a future account-backed list API.
   const results = await Promise.allSettled(
     [...orderIds].map((orderId) => getCustomerOrder(orderId, signal)),
   )

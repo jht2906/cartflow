@@ -34,7 +34,7 @@ def order_test_client(monkeypatch):
 
             connection.execute(
                 """
-                TRUNCATE TABLE merchant_journal, merchant_payouts, refund_requests, order_refunds, checkout_requests, order_items, orders, products
+                TRUNCATE TABLE merchant_journal, merchant_payouts, refund_requests, order_refunds, checkout_requests, order_items, orders, products, customer_sessions, customers
                 RESTART IDENTITY
                 """
             )
@@ -51,12 +51,26 @@ def order_test_client(monkeypatch):
     # Replace the connection function used by main.py for this test.
     monkeypatch.setattr(main, "get_connection", test_connection)
     monkeypatch.setattr(main.merchant_ledger, "get_connection", test_connection)
+    monkeypatch.setattr(main.customer_accounts, "get_connection", test_connection)
 
     reset_database()
     monkeypatch.setenv("MERCHANT_ACCESS_KEY", secrets.token_urlsafe(32))
 
     try:
+        token = secrets.token_urlsafe(32)
+        with test_connection() as connection:
+            customer = connection.execute(
+                "INSERT INTO customers (email, password_hash) VALUES ('fixture@example.com', 'fixture') RETURNING id"
+            ).fetchone()
+            connection.execute(
+                """
+                INSERT INTO customer_sessions (token_hash, customer_id, expires_at)
+                VALUES (%s, %s, CURRENT_TIMESTAMP + INTERVAL '1 hour')
+                """,
+                (main.customer_accounts.token_digest(token), customer["id"]),
+            )
         with TestClient(main.app) as client:
+            client.cookies.set(main.customer_accounts.COOKIE, token)
             yield client
     finally:
         reset_database()

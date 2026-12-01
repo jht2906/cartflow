@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 import stripe
+from fastapi.testclient import TestClient
 
 import main
 
@@ -210,7 +211,8 @@ def test_customer_request_is_private_and_merchant_approval_issues_refund(
 
     refunds.create = create
     assert client.get(receipt, headers=customer).json()["can_request_refund"]
-    assert client.post(request_path, json={"reason": "Changed my mind"}).status_code == 404
+    with TestClient(main.app) as anonymous:
+        assert anonymous.post(request_path, headers=customer, json={"reason": "Changed my mind"}).status_code == 404
     assert client.post(request_path, headers=customer, json={"reason": "  "}).status_code == 422
     assert client.post(request_path, headers=customer, json={"reason": "x" * 501}).status_code == 422
 

@@ -2,12 +2,6 @@ import os
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
-
-from main import app
-
-client = TestClient(app)
-
 
 @pytest.mark.parametrize(
     "payload",
@@ -29,8 +23,8 @@ client = TestClient(app)
     ],
     ids=["empty-order", "zero-quantity", "negative-quantity", "duplicate-product"],
 )
-def test_invalid_order_is_rejected(payload):
-    response = client.post(
+def test_invalid_order_is_rejected(order_test_client, payload):
+    response = order_test_client.post(
         "/checkout", json=payload, headers={"Idempotency-Key": str(uuid4())},
     )
 
