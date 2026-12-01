@@ -12,6 +12,7 @@ from fastapi import Header
 from psycopg.types.json import Jsonb
 
 from database import get_connection
+import merchant_ledger
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 app = FastAPI(title="CartFlow API")
@@ -245,6 +246,8 @@ def confirm_order_payment(order_id: int, *, amount_cents: int):
             """,
             (order_id,),
         )
+
+        merchant_ledger.record_payment(connection, order_id, amount_cents)
 
 
 def expire_order_reservation(order_id: int):
@@ -550,6 +553,9 @@ def require_merchant(response: Response, merchant_access_key: str = Header(defau
     response.headers["Cache-Control"] = "private, no-store"
 
 
+app.include_router(merchant_ledger.router, dependencies=[Depends(require_merchant)])
+
+
 @app.get("/merchant/orders", dependencies=[Depends(require_merchant)])
 def list_merchant_orders(
     status: Literal["pending_payment", "paid", "expired", "placed"] | None = None,
@@ -772,6 +778,9 @@ def save_stripe_refund(connection, request, refund, *, expected_id):
     if refund_id == request["stripe_refund_id"] and status == request["status"]:
         return
 
+    merchant_ledger.record_refund_change(
+        connection, request["order_id"], request["amount_cents"], request["status"], status,
+    )
     connection.execute(
         """
         UPDATE order_refunds

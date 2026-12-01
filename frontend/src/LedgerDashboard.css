@@ -1,0 +1,9 @@
+.ledger-heading { justify-content: space-between; align-items: flex-start; }
+.ledger-heading p, .ledger-date, .ledger-payouts p { color: var(--text); }
+.ledger-heading p { margin: 0.35rem 0; }
+.ledger-panel { padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 0.8rem; margin-bottom: 1.5rem; }
+.ledger-payouts { list-style: none; padding: 0; margin: 0; }
+.ledger-payouts li, .ledger-actions { display: flex; flex-wrap: wrap; gap: 0.55rem; }
+.ledger-payouts li { align-items: center; justify-content: space-between; padding-block: 0.65rem; border-top: 1px solid var(--border); }
+.ledger-payouts p { margin: 0.2rem 0 0; }
+.ledger-date { display: block; white-space: nowrap; }

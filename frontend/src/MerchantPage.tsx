@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { formatMoney } from './money'
 import AnalyticsDashboard from './AnalyticsDashboard'
+import LedgerDashboard from './LedgerDashboard'
 import type { RefundRequest } from './refundRequest'
 import { refundRequestLabels } from './refundRequest'
 import './MerchantPage.css'
@@ -208,7 +209,7 @@ function MerchantOrderDetail({ id, accessKey, close, onRefundChange }: {
 }
 
 export default function MerchantPage() {
-  const [view, setView] = useState<'orders' | 'sales'>('orders')
+  const [view, setView] = useState<'orders' | 'sales' | 'ledger'>('orders')
   const [draftKey, setDraftKey] = useState('')
   const [accessKey, setAccessKey] = useState('')
   const [status, setStatus] = useState<Status | ''>('')
@@ -277,10 +278,14 @@ export default function MerchantPage() {
         <nav className="merchant-tabs" aria-label="Merchant views">
           <button type="button" aria-pressed={view === 'orders'} onClick={() => setView('orders')}>Orders</button>
           <button type="button" aria-pressed={view === 'sales'} onClick={() => setView('sales')}>Sales</button>
+          <button type="button" aria-pressed={view === 'ledger'} onClick={() => setView('ledger')}>Ledger &amp; payouts</button>
           <button type="button" onClick={disconnect}>Lock dashboard</button>
         </nav>
       )}
-      {list && view === 'sales' ? <AnalyticsDashboard accessKey={accessKey} /> : (
+      {list && view === 'ledger' ? <LedgerDashboard accessKey={accessKey} openOrder={(id) => {
+        setSelected(id)
+        setView('orders')
+      }} /> : list && view === 'sales' ? <AnalyticsDashboard accessKey={accessKey} /> : (
         <>
         {(!list && (!accessKey || error)) ? (
           <form className="merchant-toolbar" onSubmit={connect}>

@@ -34,7 +34,7 @@ def order_test_client(monkeypatch):
 
             connection.execute(
                 """
-                TRUNCATE TABLE refund_requests, order_refunds, checkout_requests, order_items, orders, products
+                TRUNCATE TABLE merchant_journal, merchant_payouts, refund_requests, order_refunds, checkout_requests, order_items, orders, products
                 RESTART IDENTITY
                 """
             )
@@ -50,6 +50,7 @@ def order_test_client(monkeypatch):
 
     # Replace the connection function used by main.py for this test.
     monkeypatch.setattr(main, "get_connection", test_connection)
+    monkeypatch.setattr(main.merchant_ledger, "get_connection", test_connection)
 
     reset_database()
     monkeypatch.setenv("MERCHANT_ACCESS_KEY", secrets.token_urlsafe(32))

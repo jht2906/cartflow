@@ -112,6 +112,26 @@ exists. Inventory is handled separately. **Merchant > Sales** shows gross
 sales, successful refunds, and net sales. Daily sales and top products are
 gross figures.
 
+### Merchant ledger and simulated payouts
+
+Apply migration 006 to existing databases. It brings previously paid orders
+and successful refunds into the journal. Open **Merchant > Ledger & payouts**
+to inspect balances and trace a posting to its order.
+
+- A verified payment credits the available balance immediately in this demo.
+  A simulated 3% fee, rounded to the nearest cent, reduces that balance.
+- A successful refund debits the merchant balance. The demo fee remains
+  charged. A failed refund that previously succeeded adds a reversing entry.
+- Reserve part of the available balance to start a simulated payout. **Simulate
+  success** closes the reservation as settled, and **Simulate failure** releases
+  it. Neither button sends money to a bank.
+
+Every journal row records equal debit and credit amounts. Balance changes and
+their source records commit together. PostgreSQL serializes balance changes so
+two payout requests cannot reserve the same funds. If a refund brings available
+funds below zero, future payments reduce the shortfall and new payouts are
+blocked until there is sufficient balance.
+
 ### Try the recovery paths
 
 - **Expiry.** Start a new checkout and leave it unpaid. Copy its Stripe session ID from **Merchant > Orders** and run `stripe post /v1/checkout/sessions/cs_test_.../expire`. The webhook should mark the order expired and restore stock.

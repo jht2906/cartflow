@@ -174,9 +174,16 @@ def test_refund_webhook_recovers_lost_response_and_reads_current_status(
         "net_sales_cents": 0,
     }
 
+    ledger = client.get("/merchant/ledger", headers=headers).json()
+    assert ledger["available_cents"] == -354
+    assert sum(entry["kind"] == "refund" for entry in ledger["entries"]) == 1
+
     provider_refund["status"] = "failed"
     assert send_refund_event(client, "refund.failed", provider_refund).status_code == 200
     assert client.get(order_path, headers=order_headers).json()["refund"]["status"] == "failed"
+    ledger = client.get("/merchant/ledger", headers=headers).json()
+    assert ledger["available_cents"] == 11446
+    assert sum(entry["kind"] == "refund_reversal" for entry in ledger["entries"]) == 1
     assert client.get("/analytics/summary", headers=headers).json()["refunds"] == {
         "refunded_cents": 0,
         "net_sales_cents": 11800,
