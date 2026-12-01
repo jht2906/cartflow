@@ -18,6 +18,14 @@ CartFlow is a full-stack storefront with Stripe Checkout in test mode. It reserv
 
 Screenshots use sample sandbox data.
 
+## Customer order history and refunds
+
+**My orders** shows past purchases, dates, totals, and payment or refund status. Customers can open a receipt, send a refund request, and check its progress. The merchant approves or declines the request, and Stripe reports the outcome of an approved refund.
+
+![My orders showing a refunded purchase and a paid purchase, with status filters](docs/screenshots/my-orders.png)
+
+This single-customer demo saves private receipt keys in the browser so history works across tabs. The customer-order data module can later use a signed-in account API while keeping the same UI.
+
 ## Engineering decisions
 
 | Scenario | What CartFlow does |
