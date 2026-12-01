@@ -8,6 +8,9 @@ CREATE TABLE products (
 CREATE TABLE orders (
     id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     status TEXT NOT NULL DEFAULT 'placed',
+    paid_at TIMESTAMPTZ,
+    stripe_session_id TEXT UNIQUE,
+    stripe_checkout_url TEXT,
     total_cents BIGINT NOT NULL CHECK (total_cents >= 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
