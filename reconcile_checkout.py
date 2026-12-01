@@ -9,29 +9,69 @@ from fastapi import HTTPException
 import main as checkout
 
 
-def reconcile_pending_orders(sessions):
+def reconcile_pending_orders(sessions, *, limit=None, should_stop=None):
     cutoff = datetime.now(timezone.utc) - checkout.CHECKOUT_CREATION_WINDOW
     with checkout.get_connection() as connection:
+        # Hold a session lock for the pass, so API workers and the CLI do not
+        # query Stripe for the same batch. Closing the connection releases it.
+        connection.autocommit = True
+        locked = connection.execute(
+            "SELECT pg_try_advisory_lock(724503, 2) AS acquired"
+        ).fetchone()["acquired"]
+        if not locked:
+            return {}
+
         pending_orders = connection.execute(
             """
-            SELECT o.id, o.created_at, o.stripe_session_id, c.idempotency_key
+            SELECT o.id, o.created_at, o.total_cents, o.stripe_session_id, c.idempotency_key
             FROM orders AS o
             JOIN checkout_requests AS c ON c.order_id = o.id
             WHERE o.status = 'pending_payment'
               AND c.request_payload->>'initial_status' = 'pending_payment'
               AND (o.stripe_session_id IS NOT NULL OR o.created_at <= %s)
-            ORDER BY o.id
+              AND (
+                  %s::INT IS NULL OR o.checkout_review_reason IS NULL
+                  OR o.checkout_checked_at < CURRENT_TIMESTAMP - INTERVAL '15 minutes'
+              )
+            ORDER BY COALESCE(o.checkout_checked_at, o.created_at), o.id
+            LIMIT %s
             """,
-            (cutoff,),
+            (cutoff, limit, limit),
         ).fetchall()
 
-    results = {}
-    for order in pending_orders:
-        try:
-            results[order["id"]] = reconcile_order(sessions, order)
-        except (stripe.StripeError, HTTPException) as error:
-            # Keep processing other orders without printing provider payloads.
-            results[order["id"]] = f"error ({type(error).__name__})"
+        results = {}
+        for order in pending_orders:
+            if should_stop is not None and should_stop():
+                break
+            reason = None
+            try:
+                outcome = reconcile_order(sessions, order)
+                if outcome.startswith("review required: "):
+                    reason = outcome.removeprefix("review required: ")
+            except (stripe.StripeError, HTTPException) as error:
+                outcome = f"error ({type(error).__name__})"
+                if isinstance(error, HTTPException):
+                    reason = str(error.detail)
+                elif getattr(error, "code", None) == "resource_missing":
+                    reason = "Saved Stripe session could not be found"
+                else:
+                    # Preserve prior review flags during temporary provider faults.
+                    connection.execute(
+                        "UPDATE orders SET checkout_checked_at = CURRENT_TIMESTAMP "
+                        "WHERE id = %s AND status = 'pending_payment'",
+                        (order["id"],),
+                    )
+                    results[order["id"]] = outcome
+                    continue
+
+            connection.execute(
+                """
+                UPDATE orders SET checkout_checked_at = CURRENT_TIMESTAMP, checkout_review_reason = %s
+                WHERE id = %s AND status = 'pending_payment'
+                """,
+                (reason, order["id"]),
+            )
+            results[order["id"]] = outcome
     return results
 
 
@@ -46,7 +86,11 @@ def reconcile_order(sessions, order):
         # Permit clock skew when looking up sessions created near the order.
         earliest = order["created_at"] - timedelta(minutes=5)
         matches = []
-        page = sessions.list({"created": {"gte": int(earliest.timestamp())}, "limit": 100})
+        latest = order["created_at"] + checkout.CHECKOUT_CREATION_WINDOW + timedelta(minutes=5)
+        page = sessions.list({
+            "created": {"gte": int(earliest.timestamp()), "lte": int(latest.timestamp())},
+            "limit": 100,
+        })
         for candidate in page.auto_paging_iter():
             data = candidate.to_dict()
             metadata = data.get("metadata") or {}
@@ -65,6 +109,19 @@ def reconcile_order(sessions, order):
         or metadata.get("cartflow_order_id") != str(order["id"])
     ):
         raise HTTPException(status_code=409, detail="Stripe session does not match the order")
+
+    if session.get("currency") != checkout.CHECKOUT_CURRENCY or session.get("amount_total") != order["total_cents"]:
+        raise HTTPException(status_code=409, detail="Stripe amount or currency does not match the order")
+
+    if not session_id:
+        with checkout.get_connection() as connection:
+            connection.execute(
+                """
+                UPDATE orders SET stripe_session_id = %s, stripe_checkout_url = %s
+                WHERE id = %s AND stripe_session_id IS NULL
+                """,
+                (session["id"], session.get("url"), order["id"]),
+            )
 
     if session.get("status") in {"expired", "complete"}:
         decision = checkout.apply_stripe_session(session, expired=session["status"] == "expired")
@@ -86,7 +143,7 @@ def main():
     client = stripe.StripeClient(key, http_client=stripe.RequestsClient(timeout=10))
     results = reconcile_pending_orders(client.v1.checkout.sessions)
     if not results:
-        print("No pending Stripe orders are ready for reconciliation.")
+        print("No pending Stripe orders were processed in this pass.")
     for order_id, outcome in results.items():
         print(f"Order #{order_id}: {outcome}")
     return int(any(outcome.startswith("error") for outcome in results.values()))

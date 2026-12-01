@@ -92,3 +92,7 @@ CREATE TABLE customer_sessions (
 ALTER TABLE orders ADD COLUMN customer_id INTEGER REFERENCES customers(id);
 CREATE INDEX orders_customer_id_order_id_idx ON orders (customer_id, id DESC);
 CREATE INDEX customer_sessions_customer_id_idx ON customer_sessions (customer_id);
+
+ALTER TABLE orders
+    ADD COLUMN checkout_checked_at TIMESTAMPTZ,
+    ADD COLUMN checkout_review_reason TEXT;

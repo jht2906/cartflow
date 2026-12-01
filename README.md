@@ -140,10 +140,28 @@ two payout requests cannot reserve the same funds. If a refund brings available
 funds below zero, future payments reduce the shortfall and new payouts are
 blocked until there is sufficient balance.
 
-### Try the recovery paths
+### Checkout recovery
 
-- **Expiry.** Start a new checkout and leave it unpaid. Copy its Stripe session ID from **Merchant > Orders** and run `stripe post /v1/checkout/sessions/cs_test_.../expire`. The webhook should mark the order expired and restore stock.
-- **Missed webhook.** Stop the local listener, start and expire a fresh checkout, then run `python reconcile_checkout.py`. Check that the order becomes expired and inventory returns. Run the command again to verify that stock is only restored once. Restart the listener afterward.
+Apply migration 008 to existing databases before restarting the API. With
+a Stripe sandbox secret key configured, the API checks up to 25 pending
+orders each pass. It starts on boot and waits 60 seconds between passes by
+default. Set `CHECKOUT_RECONCILE_INTERVAL_SECONDS` to change the interval,
+or set it to `0` to disable the worker. A PostgreSQL advisory lock lets one
+API worker or CLI command run a recovery pass at a time.
+
+Recovery marks Stripe-confirmed payments as paid and restores stock only
+for checkouts Stripe confirms expired. An open checkout keeps its stock
+reserved. Ambiguous matches and inconsistent Stripe records appear as
+**Checkout needs review** in Merchant Orders. Flagged orders are checked
+less often, and the manual `python reconcile_checkout.py` command can check
+them on demand. Orders missing a saved Stripe session become eligible
+after the one-hour Stripe retry window.
+
+To try recovery, stop the local webhook listener, start an unpaid sandbox
+checkout, and expire its Stripe session with
+`stripe post /v1/checkout/sessions/cs_test_.../expire`. Refresh **My orders**
+after a worker pass and verify that the checkout shows **Expired**. Then
+restart the webhook listener.
 
 ### Tests
 

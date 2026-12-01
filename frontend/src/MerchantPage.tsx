@@ -24,7 +24,12 @@ type Order = {
 }
 
 type OrderList = {
-  orders: (Order & { needs_attention: boolean; refund_request_status: RefundRequest['status'] | null; refund_status: RefundStatus | null })[]
+  orders: (Order & {
+    needs_attention: boolean
+    checkout_review_reason: string | null
+    refund_request_status: RefundRequest['status'] | null
+    refund_status: RefundStatus | null
+  })[]
   currency: string
   next_before_id: number | null
 }
@@ -51,6 +56,7 @@ type OrderDetail = Order & {
   refund_request: RefundRequest | null
   currency: string
   stripe_session_id: string | null
+  checkout_review_reason: string | null
   items: { product_id: number; name: string; quantity: number; unit_price_cents: number }[]
 }
 
@@ -151,6 +157,9 @@ function MerchantOrderDetail({ id, accessKey, close, onRefundChange }: {
             <dt>Created</dt><dd>{formatDate(order.created_at)}</dd>
             {order.paid_at && <><dt>Paid</dt><dd>{formatDate(order.paid_at)}</dd></>}
             <dt>Stripe session</dt><dd>{order.stripe_session_id ?? 'Unavailable'}</dd>
+            {order.checkout_review_reason && (
+              <><dt>Checkout needs review</dt><dd>{order.checkout_review_reason}</dd></>
+            )}
           </dl>
           <ul className="merchant-items">
             {order.items.map((item) => (
@@ -346,7 +355,9 @@ export default function MerchantPage() {
                           {order.refund_request_status === 'pending' && (
                             <small className="merchant-attention">Refund requested</small>
                           )}
-                          {order.needs_attention && <small className="merchant-attention">Pending for 1 hour or longer</small>}
+                          {order.checkout_review_reason
+                            ? <small className="merchant-attention">Checkout needs review: {order.checkout_review_reason}</small>
+                            : order.needs_attention && <small className="merchant-attention">Pending for 1 hour or longer</small>}
                         </td>
                         <td>{formatMoney(order.total_cents, list.currency)}</td>
                         <td>{formatDate(order.created_at)}</td>

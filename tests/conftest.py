@@ -10,6 +10,11 @@ from psycopg.rows import dict_row
 import main
 
 
+@pytest.fixture(autouse=True)
+def disable_checkout_worker(monkeypatch):
+    monkeypatch.setenv("CHECKOUT_RECONCILE_INTERVAL_SECONDS", "0")
+
+
 @pytest.fixture
 def order_test_client(monkeypatch):
     def test_connection():

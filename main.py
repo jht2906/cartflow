@@ -12,11 +12,12 @@ from fastapi import Header
 from psycopg.types.json import Jsonb
 
 from database import get_connection
+from checkout_worker import checkout_recovery_lifespan
 import merchant_ledger
 import customer_accounts
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-app = FastAPI(title="CartFlow API")
+app = FastAPI(title="CartFlow API", lifespan=checkout_recovery_lifespan)
 CHECKOUT_CURRENCY = "sgd"
 CHECKOUT_CREATION_WINDOW = timedelta(hours=1)
 app.include_router(customer_accounts.router)
@@ -247,7 +248,8 @@ def confirm_order_payment(order_id: int, *, amount_cents: int):
 
         connection.execute(
             """
-            UPDATE orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP
+            UPDATE orders SET status = 'paid', paid_at = CURRENT_TIMESTAMP,
+                checkout_review_reason = NULL
             WHERE id = %s
             """,
             (order_id,),
@@ -277,7 +279,7 @@ def expire_order_reservation(order_id: int):
             )
 
         connection.execute(
-            "UPDATE orders SET status = 'expired' WHERE id = %s",
+            "UPDATE orders SET status = 'expired', checkout_review_reason = NULL WHERE id = %s",
             (order_id,),
         )
         return True
@@ -627,7 +629,8 @@ def list_merchant_orders(
             """
             SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
                    (o.status = 'pending_payment' AND o.created_at <= %s) AS needs_attention,
-                   r.status AS refund_request_status, f.status AS refund_status
+                   r.status AS refund_request_status, f.status AS refund_status,
+                   o.checkout_review_reason
             FROM orders AS o
             LEFT JOIN refund_requests AS r ON r.order_id = o.id
             LEFT JOIN order_refunds AS f ON f.order_id = o.id
@@ -651,7 +654,7 @@ def get_merchant_order(order_id: int):
     with get_connection() as connection:
         order = connection.execute(
             """
-            SELECT id, status, total_cents, created_at, paid_at, stripe_session_id
+            SELECT id, status, total_cents, created_at, paid_at, stripe_session_id, checkout_review_reason
             FROM orders WHERE id = %s
             """,
             (order_id,),
