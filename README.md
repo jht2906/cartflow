@@ -1,6 +1,6 @@
 # CartFlow
 
-CartFlow is a full-stack storefront with Stripe Checkout in test mode. It reserves inventory during checkout, confirms payment on the server, and gives merchants a dashboard for orders and sales.
+CartFlow is a full-stack storefront with customer accounts, Stripe sandbox checkout, and merchant tools for refunds, sales, and simulated payouts. It reserves stock during checkout and automatically recovers order status when a Stripe webhook is missed.
 
 ![CartFlow storefront with a keyboard in the cart and Stripe test checkout instructions](docs/screenshots/storefront.png)
 
@@ -10,9 +10,10 @@ CartFlow is a full-stack storefront with Stripe Checkout in test mode. It reserv
 
 ## Checkout walkthrough
 
-1. **Shop and check out.** The cart shows availability and a server-priced purchase becomes a pending order. CartFlow reserves the items before opening Stripe's hosted test checkout.
-2. **Get a receipt.** The order page shows the items, SGD total, and payment status. A verified Stripe event marks the order paid. The browser can then display the confirmation.
-3. **Review the sale.** The merchant dashboard shows order status, Stripe session references, and sales totals. Pending orders are flagged after an hour, and pending or expired orders do not count toward sales.
+1. **Shop and sign in.** Add items to the cart before signing in. The cart stays intact, and CartFlow prices the order on the server before reserving stock and opening Stripe Checkout.
+2. **Pay and track the order.** A signed Stripe event or an automatic recovery check confirms payment. The receipt shows the total in SGD, and **My orders** is available wherever the same customer signs in.
+3. **Request a refund.** Customers request refunds from their receipt. The merchant reviews the request, and Stripe reports the outcome of an approved refund.
+4. **Review sales and payouts.** The merchant can inspect sales and journal entries, then reserve, settle, or release a simulated payout.
 
 | Customer receipt | Merchant sales |
 | --- | --- |
@@ -32,10 +33,10 @@ New checkouts require a customer account. Orders are assigned to that account an
 
 | Scenario | What CartFlow does |
 | --- | --- |
-| Checkout request is retried | Reuses the same order and Stripe session for the same cart and idempotency key. PostgreSQL row locks prevent overlapping purchases from overselling stock. |
-| Stripe delivers an event twice | Verifies the webhook signature, matches the Stripe session and amount to the order, and applies the order state change once. |
-| Payment is abandoned | Releases stock only after Stripe confirms the session expired. |
-| A webhook or session creation response is missed | The reconciliation command checks Stripe directly. It recovers matched payments or expirations and flags ambiguous matches for review while keeping their stock reserved. |
+| Another customer opens an order URL | The API checks the order's customer ID against the signed-in session before returning the receipt or accepting a refund request. [Account ownership tests](tests/test_customer_accounts.py) |
+| Checkout or refund is retried | CartFlow reuses the original request and Stripe idempotency key. PostgreSQL locks protect inventory from competing orders. [Checkout reliability tests](tests/test_checkout_reliability.py) ? [Refund tests](tests/test_refunds.py) |
+| A checkout webhook is missed | The [recovery worker](checkout_worker.py) checks Stripe directly. It marks verified payments as paid and restores stock only after Stripe confirms expiry. Unmatched or inconsistent cases keep their reservations and appear in Merchant Orders for review. [Recovery tests](tests/test_checkout_worker.py) |
+| Payout requests compete for the same balance | The ledger records equal debit and credit amounts. A PostgreSQL lock serializes balance changes so two payouts cannot reserve the same funds. [Ledger tests](tests/test_merchant_ledger.py) |
 
 ## Run locally
 
@@ -95,9 +96,8 @@ Pay with `4242 4242 4242 4242`, a future expiry date, and any three-digit CVC.
 On return, look for **Payment confirmed**. Open **My orders** for customer
 history or **Merchant > Sales** with the merchant access key for sales data.
 
-Apply migration 007 to existing databases. This account flow uses revocable
-cookie sessions and requires HTTPS for public deployments. Account email
-verification, password recovery, and login throttling are not implemented.
+The account flow uses revocable cookie sessions. A public deployment needs
+HTTPS, email verification, password recovery, and login throttling.
 
 ### Refund a sandbox payment
 
@@ -165,7 +165,7 @@ restart the webhook listener.
 
 ### Tests
 
-Create a dedicated `cartflow_test` database using the same PostgreSQL credentials and apply the current schema. The test fixture resets and seeds that database. The backend tests mock Stripe session API calls and exercise signed webhook handling locally.
+Create a dedicated `cartflow_test` database using the same PostgreSQL credentials and apply the current schema. The test fixture resets and seeds that database. Backend tests use PostgreSQL and substitute Stripe API responses to test signed webhooks, ownership, ledger integrity, and automatic recovery.
 
 ```sh
 python -m pip install pytest
