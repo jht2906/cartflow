@@ -15,9 +15,9 @@ CartFlow is a full-stack storefront with customer accounts, Stripe sandbox check
 3. **Request a refund.** Customers request refunds from their receipt. The merchant reviews the request, and Stripe reports the outcome of an approved refund.
 4. **Review sales and payouts.** The merchant can inspect sales and journal entries, then reserve, settle, or release a simulated payout.
 
-| Customer receipt | Merchant sales |
+| Shipped order receipt | Merchant sales |
 | --- | --- |
-| ![Paid order receipt with the purchased item and total](docs/screenshots/receipt.png) | ![Merchant Sales tab with revenue, order count, and top products](docs/screenshots/merchant-sales.png) |
+| ![Paid and shipped order receipt showing sample delivery address, carrier, and tracking number](docs/screenshots/receipt.png) | ![Merchant Sales tab with revenue, order count, and top products](docs/screenshots/merchant-sales.png) |
 
 Screenshots use sample sandbox data.
 
@@ -112,7 +112,13 @@ the existing shipment. Pending refund reviews and active or successful
 refunds hold orders that have yet to ship.
 
 Customers see delivery status in **My orders** and the carrier, tracking
-number, and shipment date on the private receipt. Shipment details are
+number, and shipment date on the private receipt.
+
+**End-to-end sandbox check:** A customer completed a Stripe test payment
+with a delivery address. The paid order appeared in the merchant's
+**Ready to ship** queue and left it after the merchant marked it shipped.
+The customer then saw **Paid** and **Shipped** in **My orders**, with the
+carrier and tracking number on the receipt. Shipment details are
 entered manually and do not trigger delivery or collect shipping fees.
 
 ### Refund a sandbox payment
