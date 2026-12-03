@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
@@ -66,7 +68,7 @@ def simultaneous_purchases(keys, token):
             return client.post(
                 "/checkout",
                 headers={"Idempotency-Key": key},
-                json=order_payload(),
+                json=with_delivery(order_payload()),
             )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -125,7 +127,7 @@ def test_same_key_with_different_items_is_rejected(order_test_client, stripe_che
     first = order_test_client.post(
         "/checkout",
         headers=headers,
-        json=order_payload(quantity=1),
+        json=with_delivery(order_payload(quantity=1)),
     )
 
     assert first.status_code == 201
@@ -134,7 +136,7 @@ def test_same_key_with_different_items_is_rejected(order_test_client, stripe_che
     changed = order_test_client.post(
         "/checkout",
         headers=headers,
-        json=order_payload(quantity=2),
+        json=with_delivery(order_payload(quantity=2)),
     )
 
     assert changed.status_code == 409
@@ -148,7 +150,7 @@ def test_failed_purchase_can_retry_after_restock(order_test_client, stripe_check
     failed = order_test_client.post(
         "/checkout",
         headers=headers,
-        json=order_payload(),
+        json=with_delivery(order_payload()),
     )
 
     assert failed.status_code == 409
@@ -166,7 +168,7 @@ def test_failed_purchase_can_retry_after_restock(order_test_client, stripe_check
     retried = order_test_client.post(
         "/checkout",
         headers=headers,
-        json=order_payload(),
+        json=with_delivery(order_payload()),
     )
 
     assert retried.status_code == 201

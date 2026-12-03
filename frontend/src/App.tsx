@@ -7,6 +7,7 @@ import AccountPage from './AccountPage'
 import { useCustomerSession } from './customerSession'
 import type { Customer } from './customerSession'
 import { formatMoney } from './money'
+import type { Address } from './fulfilment'
 import './Cart.css'
 
 type Product = {
@@ -51,7 +52,7 @@ function CustomerApp({ path }: { path: string }) {
   if (orderId && /^[1-9][0-9]*$/.test(orderId)) {
     return <><ShopHeader current="orders" signedIn={!!customer} /><OrderPage orderId={orderId} customer={customer} /></>
   }
-  return <Storefront customer={customer} />
+  return <Storefront key={customer?.id ?? 'guest'} customer={customer} />
 }
 
 function Storefront({ customer }: { customer: Customer | null | undefined }) {
@@ -66,6 +67,14 @@ function Storefront({ customer }: { customer: Customer | null | undefined }) {
   const [checkoutAttempt, setCheckoutAttempt] = useState<CheckoutAttempt | null>(
     () => JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null'),
   )
+  const [deliveryAddress, setDeliveryAddress] = useState<Address>(() => {
+    const saved: CheckoutAttempt | null = JSON.parse(sessionStorage.getItem('cartflow-attempt') ?? 'null')
+    const previous = customer && saved?.customerId === customer.id
+      ? JSON.parse(saved.payload).delivery_address
+      : null
+    return previous ?? { recipient: '', line1: '', line2: '', postal_code: '', country: 'SG' }
+  })
+
 
   useEffect(() => {
     sessionStorage.setItem('cartflow-cart', JSON.stringify(cart))
@@ -126,6 +135,7 @@ function Storefront({ customer }: { customer: Customer | null | undefined }) {
   )
 
   const payload = JSON.stringify({
+    delivery_address: deliveryAddress,
     items: cartItems
       .map((item) => ({ product_id: item.id, quantity: item.quantity }))
       .sort((a, b) => a.product_id - b.product_id),
@@ -186,7 +196,7 @@ function Storefront({ customer }: { customer: Customer | null | undefined }) {
         throw new Error(
           typeof body.detail === 'string'
             ? body.detail
-            : 'Could not place your order',
+            : 'Check the cart and delivery address, then try again.',
         )
       }
 
@@ -318,9 +328,33 @@ function Storefront({ customer }: { customer: Customer | null | undefined }) {
                   <strong>Stripe sandbox</strong> · No real charge. Use <code>4242 4242 4242 4242</code>,
                   any future expiry date, and any three-digit CVC.
                 </p>
-                <button className="button button-primary cart-checkout" onClick={checkout} disabled={checkingOut || needsAdjustment || customer === undefined} aria-describedby="cart-test-details">
-                  {checkingOut ? 'Starting checkout...' : customer ? 'Checkout' : 'Sign in to check out'}
-                </button>
+                <form onSubmit={(event) => { event.preventDefault(); void checkout() }}>
+                  {customer && (
+                    <fieldset className="delivery-form" disabled={checkingOut}>
+                      <legend>Delivery address &middot; Singapore</legend>
+                      <label>Recipient name
+                        <input autoComplete="shipping name" required maxLength={120} value={deliveryAddress.recipient}
+                          onChange={(event) => setDeliveryAddress({ ...deliveryAddress, recipient: event.target.value })} />
+                      </label>
+                      <label>Street address
+                        <input autoComplete="shipping address-line1" required maxLength={120} value={deliveryAddress.line1}
+                          onChange={(event) => setDeliveryAddress({ ...deliveryAddress, line1: event.target.value })} />
+                      </label>
+                      <label>Unit or building (optional)
+                        <input autoComplete="shipping address-line2" maxLength={120} value={deliveryAddress.line2}
+                          onChange={(event) => setDeliveryAddress({ ...deliveryAddress, line2: event.target.value })} />
+                      </label>
+                      <label>Six-digit postal code
+                        <input autoComplete="shipping postal-code" inputMode="numeric" required pattern="[0-9]{6}"
+                          maxLength={6} value={deliveryAddress.postal_code}
+                          onChange={(event) => setDeliveryAddress({ ...deliveryAddress, postal_code: event.target.value })} />
+                      </label>
+                    </fieldset>
+                  )}
+                  <button className="button button-primary cart-checkout" type="submit" disabled={checkingOut || needsAdjustment || customer === undefined} aria-describedby="cart-test-details">
+                    {checkingOut ? 'Starting checkout...' : customer ? 'Checkout' : 'Sign in to check out'}
+                  </button>
+                </form>
               </>
             )}
           </section>

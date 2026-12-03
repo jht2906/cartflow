@@ -3,6 +3,7 @@ import { listAccountOrders, listBrowserOrders } from './customerOrders'
 import type { OrderSummary } from './customerOrders'
 import type { Customer } from './customerSession'
 import { formatMoney } from './money'
+import { fulfilmentLabels } from './fulfilment'
 import './OrderHistory.css'
 
 const filters = [
@@ -150,6 +151,7 @@ export default function OrderHistory({ customer }: { customer: Customer | null |
                 </div>
                 <div className="history-summary">
                   <span className={`status-pill status-${status.tone}`}>{status.label}</span>
+                  {order.fulfilment_status && <small>{fulfilmentLabels[order.fulfilment_status]}</small>}
                   <strong>{formatMoney(order.total_cents, order.currency)}</strong>
                   <a className="button button-secondary" href={`/order/${order.id}`} aria-label={`View order #${order.id}`}>
                     View order

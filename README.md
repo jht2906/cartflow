@@ -99,6 +99,22 @@ history or **Merchant > Sales** with the merchant access key for sales data.
 The account flow uses revocable cookie sessions. A public deployment needs
 HTTPS, email verification, password recovery, and login throttling.
 
+### Ship a paid order
+
+Apply migration 009 to existing databases. New checkouts require a delivery
+address with a six-digit Singapore postal code. CartFlow saves the address
+on the order. Historical orders without an address remain readable.
+
+After payment, open **Merchant > Orders > Ready to ship**. Open an eligible
+order, enter the carrier and tracking number, and select **Mark shipped**.
+Each order supports one shipment. Repeating the same submission returns
+the existing shipment. Pending refund reviews and active or successful
+refunds hold orders that have yet to ship.
+
+Customers see delivery status in **My orders** and the carrier, tracking
+number, and shipment date on the private receipt. Shipment details are
+entered manually and do not trigger delivery or collect shipping fees.
+
 ### Refund a sandbox payment
 
 Apply migrations 004 and 005 to existing databases that need them. After a

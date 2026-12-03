@@ -5,6 +5,9 @@ import AnalyticsDashboard from './AnalyticsDashboard'
 import LedgerDashboard from './LedgerDashboard'
 import type { RefundRequest } from './refundRequest'
 import { refundRequestLabels } from './refundRequest'
+import DeliveryDetails from './DeliveryDetails'
+import type { Address, FulfilmentStatus, Shipment } from './fulfilment'
+import { fulfilmentLabels } from './fulfilment'
 import './MerchantPage.css'
 
 const statuses = {
@@ -17,6 +20,7 @@ const statuses = {
 type Status = keyof typeof statuses
 type Order = {
   id: number
+  fulfilment_status: FulfilmentStatus | null
   status: Status
   total_cents: number
   created_at: string
@@ -52,6 +56,8 @@ function OrderStatus({ status, refundStatus }: { status: Status; refundStatus?: 
 }
 
 type OrderDetail = Order & {
+  delivery_address: Address | null
+  shipment: Shipment | null
   refund: Refund | null
   refund_request: RefundRequest | null
   currency: string
@@ -82,15 +88,19 @@ async function merchantRequest<T>(path: string, key: string, signal: AbortSignal
   return response.json()
 }
 
-function MerchantOrderDetail({ id, accessKey, close, onRefundChange }: {
+function MerchantOrderDetail({ id, accessKey, close, onOrderChange }: {
   id: number
   accessKey: string
   close: () => void
-  onRefundChange: (order: OrderDetail) => void
+  onOrderChange: (order: OrderDetail) => void
 }) {
   const [order, setOrder] = useState<OrderDetail | null>(null)
   const [confirmRefund, setConfirmRefund] = useState(false)
   const [refunding, setRefunding] = useState(false)
+  const [carrier, setCarrier] = useState('')
+  const [tracking, setTracking] = useState('')
+  const [shipping, setShipping] = useState(false)
+  const [shippingError, setShippingError] = useState('')
   const [refundError, setRefundError] = useState('')
   const [error, setError] = useState('')
 
@@ -116,29 +126,46 @@ function MerchantOrderDetail({ id, accessKey, close, onRefundChange }: {
       if (!response.ok) {
         throw new Error(typeof result.detail === 'string' ? result.detail : 'Could not check refund.')
       }
-      if (action === 'refund-request/decline') {
-        const detail = { ...order, refund_request: result }
-        setOrder(detail)
-        onRefundChange(detail)
-      } else {
-        const detail = await merchantRequest<OrderDetail>(
-          `/${id}`, accessKey, AbortSignal.timeout(10000),
-        )
-        setOrder(detail)
-        onRefundChange(detail)
-      }
+      const detail = await merchantRequest<OrderDetail>(
+        `/${id}`, accessKey, AbortSignal.timeout(10000),
+      )
+      setOrder(detail)
+      onOrderChange(detail)
     } catch (failure) {
       setRefundError(failure instanceof Error ? failure.message : 'Could not update the refund.')
       // Approval may already have been recorded even if Stripe's reply was lost.
       try {
         const detail = await merchantRequest<OrderDetail>(`/${id}`, accessKey, AbortSignal.timeout(10000))
         setOrder(detail)
-        onRefundChange(detail)
+        onOrderChange(detail)
       } catch {
         // Keep the last visible order and the original error.
       }
     } finally {
       setRefunding(false)
+    }
+  }
+
+  async function shipOrder(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!order || shipping || !carrier.trim() || !tracking.trim()) return
+    setShipping(true)
+    setShippingError('')
+    try {
+      const response = await fetch(`/api/merchant/orders/${id}/shipment`, {
+        method: 'POST',
+        headers: { 'Merchant-Access-Key': accessKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ carrier, tracking_number: tracking }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Could not save shipment.')
+      const detail: OrderDetail = { ...order, fulfilment_status: 'shipped', shipment: result }
+      setOrder(detail)
+      onOrderChange(detail)
+    } catch (failure) {
+      setShippingError(failure instanceof Error ? failure.message : 'Could not save shipment.')
+    } finally {
+      setShipping(false)
     }
   }
 
@@ -170,6 +197,26 @@ function MerchantOrderDetail({ id, accessKey, close, onRefundChange }: {
             ))}
           </ul>
           <p><strong>Total {formatMoney(order.total_cents, order.currency)}</strong></p>
+          {order.delivery_address && (
+            <section aria-labelledby="merchant-shipping-heading" className="merchant-refund">
+              <h3 id="merchant-shipping-heading">Fulfilment</h3>
+              <DeliveryDetails address={order.delivery_address} status={order.fulfilment_status} shipment={order.shipment} />
+              {order.fulfilment_status === 'ready_to_ship' && (
+                <form className="merchant-toolbar" onSubmit={shipOrder}>
+                  <label>Carrier
+                    <input required maxLength={80} value={carrier} onChange={(event) => setCarrier(event.target.value)} />
+                  </label>
+                  <label>Tracking number
+                    <input required maxLength={120} value={tracking} onChange={(event) => setTracking(event.target.value)} />
+                  </label>
+                  <button type="submit" disabled={shipping || !carrier.trim() || !tracking.trim()}>
+                    {shipping ? 'Saving...' : 'Mark shipped'}
+                  </button>
+                </form>
+              )}
+              {shippingError && <p role="alert">{shippingError}</p>}
+            </section>
+          )}
           <section aria-labelledby="refund-heading" className="merchant-refund">
             <h3 id="refund-heading">Refund</h3>
             {order.refund_request && (
@@ -223,6 +270,7 @@ export default function MerchantPage() {
   const [accessKey, setAccessKey] = useState('')
   const [status, setStatus] = useState<Status | ''>('')
   const [refundReview, setRefundReview] = useState(false)
+  const [readyToShip, setReadyToShip] = useState(false)
   const [cursors, setCursors] = useState<number[]>([])
   const [list, setList] = useState<OrderList | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -236,12 +284,13 @@ export default function MerchantPage() {
     const query = new URLSearchParams()
     if (status) query.set('status', status)
     if (refundReview) query.set('refund_review', 'true')
+    if (readyToShip) query.set('ready_to_ship', 'true')
     if (before) query.set('before_id', String(before))
     merchantRequest<OrderList>(`?${query}`, accessKey, controller.signal)
       .then((result) => { if (!controller.signal.aborted) setList(result) })
       .catch((failure: Error) => { if (!controller.signal.aborted) setError(failure.message) })
     return () => controller.abort()
-  }, [accessKey, before, refundReview, revision, status])
+  }, [accessKey, before, readyToShip, refundReview, revision, status])
 
   function resetResults() {
     setError('')
@@ -263,6 +312,7 @@ export default function MerchantPage() {
     setView('orders')
     setStatus('')
     setRefundReview(false)
+    setReadyToShip(false)
     setCursors([])
   }
 
@@ -272,11 +322,11 @@ export default function MerchantPage() {
       orders: current.orders.flatMap((row) => {
         if (row.id !== detail.id) return [row]
         const review = detail.refund_request?.status ?? null
-        if (refundReview && review !== 'pending') return []
-        return [{ ...row, refund_status: detail.refund?.status ?? null, refund_request_status: review }]
+        if ((refundReview && review !== 'pending') || (readyToShip && detail.fulfilment_status !== 'ready_to_ship')) return []
+        return [{ ...row, fulfilment_status: detail.fulfilment_status, refund_status: detail.refund?.status ?? null, refund_request_status: review }]
       }),
     })
-  }, [refundReview])
+  }, [readyToShip, refundReview])
 
   const next = list?.next_before_id
   return (
@@ -325,8 +375,21 @@ export default function MerchantPage() {
               resetResults()
               setCursors([])
               setRefundReview(event.target.checked)
+              if (event.target.checked) setReadyToShip(false)
             }} />
             Refunds awaiting review
+          </label>
+          <label className="merchant-review-filter">
+            <input type="checkbox" checked={readyToShip} onChange={(event) => {
+              resetResults()
+              setCursors([])
+              setReadyToShip(event.target.checked)
+              if (event.target.checked) {
+                setRefundReview(false)
+                setStatus('')
+              }
+            }} />
+            Ready to ship
           </label>
           <button type="button" onClick={() => {
               resetResults()
@@ -349,6 +412,7 @@ export default function MerchantPage() {
                         <td><button type="button" onClick={() => setSelected(order.id)}>#{order.id}</button></td>
                         <td>
                           <OrderStatus status={order.status} refundStatus={order.refund_status} />
+                          {order.fulfilment_status && <small className="merchant-attention">{fulfilmentLabels[order.fulfilment_status]}</small>}
                           {order.refund_status && order.refund_status !== 'succeeded' && (
                             <small className="merchant-attention">{refundStatuses[order.refund_status]}</small>
                           )}
@@ -388,7 +452,7 @@ export default function MerchantPage() {
             id={selected}
             accessKey={accessKey}
             close={() => setSelected(null)}
-            onRefundChange={updateOrderRow}
+            onOrderChange={updateOrderRow}
           />
         )}
         </>

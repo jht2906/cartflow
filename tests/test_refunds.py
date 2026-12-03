@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 import hashlib
 import hmac
 import json
@@ -20,7 +22,7 @@ def refundable_order(order_test_client, stripe_checkout, monkeypatch):
     checkout = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": access_key},
-        json={"items": [{"product_id": 1, "quantity": 2}]},
+        json=with_delivery({"items": [{"product_id": 1, "quantity": 2}]}),
     )
     order_id = checkout.json()["order_id"]
     main.confirm_order_payment(order_id, amount_cents=11800)
@@ -102,7 +104,7 @@ def test_unpaid_order_cannot_be_refunded(order_test_client, stripe_checkout):
     checkout = client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={"items": [{"product_id": 1, "quantity": 1}]},
+        json=with_delivery({"items": [{"product_id": 1, "quantity": 1}]}),
     )
     order_id = checkout.json()["order_id"]
     result = client.post(

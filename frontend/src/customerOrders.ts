@@ -1,4 +1,5 @@
 import type { RefundRequest } from './refundRequest'
+import type { Address, FulfilmentStatus, Shipment } from './fulfilment'
 
 export type CustomerOrder = {
   id: number
@@ -9,6 +10,9 @@ export type CustomerOrder = {
   paid_at: string | null
   refund: { amount_cents: number; status: string } | null
   checkout_url: string | null
+  delivery_address: Address | null
+  fulfilment_status: FulfilmentStatus | null
+  shipment: Shipment | null
   refund_request: RefundRequest | null
   can_request_refund: boolean
   items: {
@@ -57,7 +61,7 @@ export async function getCustomerOrder(orderId: string, signal: AbortSignal): Pr
   return response.json()
 }
 
-export type OrderSummary = Pick<CustomerOrder, 'id' | 'status' | 'total_cents' | 'currency' | 'created_at'> & {
+export type OrderSummary = Pick<CustomerOrder, 'id' | 'status' | 'total_cents' | 'currency' | 'created_at' | 'fulfilment_status'> & {
   items: Pick<CustomerOrder['items'][number], 'name' | 'quantity'>[]
   refund: Pick<NonNullable<CustomerOrder['refund']>, 'status'> | null
   refund_request: Pick<RefundRequest, 'status'> | null

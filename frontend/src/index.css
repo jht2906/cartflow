@@ -68,3 +68,11 @@ code { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; 
 @media (max-width: 40rem) {
   .site-width { width: calc(100% - 2rem); }
 }
+
+.delivery-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.75rem; }
+.delivery-details dt { font-weight: 650; }
+.delivery-details dd { margin: 0; overflow-wrap: anywhere; }
+.delivery-form { display: grid; gap: 0.55rem; margin: 0.7rem 0; padding: 0; border: 0; }
+.delivery-form legend { font-weight: 700; margin-bottom: 0.4rem; }
+.delivery-form label { display: grid; gap: 0.25rem; }
+.delivery-form input { width: 100%; min-height: 2.3rem; padding: 0.35rem 0.6rem; border: 1px solid var(--accent-border); border-radius: 0.45rem; }

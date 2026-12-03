@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 import os
 from uuid import uuid4
 
@@ -30,11 +32,11 @@ def test_product_price_changes_do_not_change_past_sales(order_test_client, strip
     response = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 1, "quantity": 1},
             ]
-        },
+        }),
     )
     assert response.status_code == 201
     main.confirm_order_payment(response.json()["order_id"], amount_cents=5900)
@@ -59,12 +61,12 @@ def test_dashboard_counts_orders_and_items_correctly(order_test_client, stripe_c
     first = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 1, "quantity": 2},
                 {"product_id": 2, "quantity": 1},
             ]
-        },
+        }),
     )
     assert first.status_code == 201
     main.confirm_order_payment(first.json()["order_id"], amount_cents=14300)
@@ -73,11 +75,11 @@ def test_dashboard_counts_orders_and_items_correctly(order_test_client, stripe_c
     second = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 2, "quantity": 1},
             ]
-        },
+        }),
     )
     assert second.status_code == 201
     main.confirm_order_payment(second.json()["order_id"], amount_cents=2500)

@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -31,12 +33,12 @@ def test_successful_order(order_test_client, stripe_checkout):
     response = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": key},
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 1, "quantity": 2},
                 {"product_id": 2, "quantity": 1},
             ]
-        },
+        }),
     )
 
     assert response.status_code == 201
@@ -72,12 +74,12 @@ def test_insufficient_stock_changes_nothing(order_test_client, stripe_checkout):
     response = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 1, "quantity": 1},
                 {"product_id": 2, "quantity": 16},
             ]
-        },
+        }),
     )
 
     assert response.status_code == 409
@@ -91,12 +93,12 @@ def test_missing_product_changes_nothing(order_test_client, stripe_checkout):
     response = order_test_client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 1, "quantity": 1},
                 {"product_id": 999, "quantity": 1},
             ]
-        },
+        }),
     )
 
     assert response.status_code == 404

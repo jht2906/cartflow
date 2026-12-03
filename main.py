@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
+import json
 import os
+from hashlib import sha256
 from hmac import compare_digest
 from typing import Annotated, Literal
 
@@ -42,6 +44,39 @@ class CreateOrderRequest(BaseModel):
             raise ValueError("Each product must appear only once")
 
         return self
+
+
+AddressText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class DeliveryAddress(BaseModel):
+    recipient: AddressText
+    line1: AddressText
+    line2: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    postal_code: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{6}$")]
+    country: Literal["SG"] = "SG"
+
+
+class CheckoutRequest(CreateOrderRequest):
+    delivery_address: DeliveryAddress
+
+
+class ShipmentInput(BaseModel):
+    carrier: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    tracking_number: AddressText
+
+
+# Used by account history, merchant queue and shipment eligibility.
+FULFILMENT_CASE = """
+    CASE
+        WHEN sh.order_id IS NOT NULL THEN 'shipped'
+        WHEN o.delivery_address IS NULL OR o.status NOT IN ('pending_payment', 'paid') THEN NULL
+        WHEN o.status = 'pending_payment' THEN 'awaiting_payment'
+        WHEN r.status = 'pending' OR f.status IN ('requested', 'pending', 'requires_action', 'succeeded')
+            THEN 'on_hold'
+        ELSE 'ready_to_ship'
+    END
+"""
 
 
 @app.get("/health")
@@ -92,6 +127,7 @@ def get_stock(product_id: int):
 
 def reserve_order(
     request: CreateOrderRequest, idempotency_key: UUID, *, customer_id: int | None = None,
+    delivery_address: DeliveryAddress | None = None,
 ):
     # Sorting means differently ordered lists of the same items
     # are recognised as the same purchase.
@@ -102,6 +138,10 @@ def reserve_order(
     }
     if customer_id is not None:
         payload["customer_id"] = customer_id
+    address = delivery_address.model_dump() if delivery_address else None
+    if address:
+        # Keep one copy of the delivery address, while binding checkout retries to it.
+        payload["delivery_address_digest"] = sha256(json.dumps(address, sort_keys=True).encode()).hexdigest()
 
     with get_connection() as connection:
         claimed = connection.execute(
@@ -192,11 +232,11 @@ def reserve_order(
 
             order = connection.execute(
                 """
-                INSERT INTO orders (total_cents, status, customer_id)
-                VALUES (%s, 'pending_payment', %s)
+                INSERT INTO orders (total_cents, status, customer_id, delivery_address)
+                VALUES (%s, 'pending_payment', %s, %s)
                 RETURNING id, status, total_cents, created_at
                 """,
-                (total_cents, customer_id),
+                (total_cents, customer_id, Jsonb(address) if address else None),
             ).fetchone()
 
             for item in order_items:
@@ -306,7 +346,7 @@ def stripe_settings():
 
 @app.post("/checkout", status_code=201)
 def start_checkout(
-    request: CreateOrderRequest,
+    request: CheckoutRequest,
     idempotency_key: UUID = Header(),
     customer_id: int = Depends(customer_accounts.require_customer),
     checkout_customer_id: int | None = Header(default=None),
@@ -314,7 +354,9 @@ def start_checkout(
     if checkout_customer_id is not None and checkout_customer_id != customer_id:
         raise HTTPException(status_code=409, detail="Your signed-in account changed. Reload the cart before checking out.")
     key, _, origin = stripe_settings()
-    order = reserve_order(request, idempotency_key, customer_id=customer_id)
+    order = reserve_order(
+        request, idempotency_key, customer_id=customer_id, delivery_address=request.delivery_address,
+    )
 
     # Serialize session creation per order. Stripe's idempotency key also
     # covers a lost API response or a failed local commit.
@@ -464,7 +506,7 @@ def get_order(
         order = connection.execute(
             """
             SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
-                   o.customer_id, o.stripe_checkout_url,
+                   o.customer_id, o.stripe_checkout_url, o.delivery_address,
                    o.stripe_session_id IS NOT NULL AS has_stripe_session,
                    c.idempotency_key AS access_key
             FROM orders AS o
@@ -480,6 +522,7 @@ def get_order(
         items = fetch_order_items(connection, order_id)
         refund = get_order_refund(connection, order_id)
         refund_request = get_refund_request(connection, order_id)
+        fulfilment = get_fulfilment(connection, order_id)
 
     owned = order.pop("customer_id") is not None
     has_access_key = order.pop("access_key") is not None
@@ -490,6 +533,7 @@ def get_order(
         "items": items,
         "refund": refund,
         "refund_request": refund_request,
+        **fulfilment,
         "can_request_refund": (
             (owned or has_access_key) and has_stripe_session and order["status"] == "paid"
             and order["total_cents"] > 0 and refund is None and refund_request is None
@@ -515,14 +559,16 @@ def list_account_orders(
     page_size = 25
     with get_connection() as connection:
         orders = connection.execute(
-            """
+            f"""
             SELECT o.id, o.status, o.total_cents, o.created_at,
+                   {FULFILMENT_CASE} AS fulfilment_status,
                    CASE WHEN f.order_id IS NOT NULL THEN jsonb_build_object('status', f.status) END AS refund,
                    CASE WHEN r.order_id IS NOT NULL THEN jsonb_build_object('status', r.status) END AS refund_request,
                    COALESCE(items.data, '[]'::JSONB) AS items
             FROM orders AS o
             LEFT JOIN order_refunds AS f ON f.order_id = o.id
             LEFT JOIN refund_requests AS r ON r.order_id = o.id
+            LEFT JOIN order_shipments AS sh ON sh.order_id = o.id
             LEFT JOIN LATERAL (
                 SELECT jsonb_agg(jsonb_build_object('name', p.name, 'quantity', i.quantity)
                                  ORDER BY i.product_id) AS data
@@ -621,26 +667,30 @@ def list_merchant_orders(
     status: Literal["pending_payment", "paid", "expired", "placed"] | None = None,
     before_id: int | None = Query(default=None, gt=0),
     refund_review: bool = False,
+    ready_to_ship: bool = False,
 ):
     page_size = 25
     cutoff = datetime.now(timezone.utc) - CHECKOUT_CREATION_WINDOW
     with get_connection() as connection:
         orders = connection.execute(
-            """
+            f"""
             SELECT o.id, o.status, o.total_cents, o.created_at, o.paid_at,
+                   {FULFILMENT_CASE} AS fulfilment_status,
                    (o.status = 'pending_payment' AND o.created_at <= %s) AS needs_attention,
                    r.status AS refund_request_status, f.status AS refund_status,
                    o.checkout_review_reason
             FROM orders AS o
             LEFT JOIN refund_requests AS r ON r.order_id = o.id
             LEFT JOIN order_refunds AS f ON f.order_id = o.id
+            LEFT JOIN order_shipments AS sh ON sh.order_id = o.id
             WHERE (%s::TEXT IS NULL OR o.status = %s)
               AND (%s::BIGINT IS NULL OR o.id < %s)
               AND (NOT %s OR r.status = 'pending')
+              AND (NOT %s OR ({FULFILMENT_CASE}) = 'ready_to_ship')
             ORDER BY o.id DESC
             LIMIT %s
             """,
-            (cutoff, status, status, before_id, before_id, refund_review, page_size + 1),
+            (cutoff, status, status, before_id, before_id, refund_review, ready_to_ship, page_size + 1),
         ).fetchall()
     return {
         "orders": orders[:page_size],
@@ -654,7 +704,7 @@ def get_merchant_order(order_id: int):
     with get_connection() as connection:
         order = connection.execute(
             """
-            SELECT id, status, total_cents, created_at, paid_at, stripe_session_id, checkout_review_reason
+            SELECT id, status, total_cents, created_at, paid_at, stripe_session_id, checkout_review_reason, delivery_address
             FROM orders WHERE id = %s
             """,
             (order_id,),
@@ -664,10 +714,53 @@ def get_merchant_order(order_id: int):
         items = fetch_order_items(connection, order_id)
         refund = get_order_refund(connection, order_id)
         refund_request = get_refund_request(connection, order_id)
+        fulfilment = get_fulfilment(connection, order_id)
     return {
         **order, "currency": CHECKOUT_CURRENCY.upper(), "items": items,
-        "refund": refund, "refund_request": refund_request,
+        "refund": refund, "refund_request": refund_request, **fulfilment,
     }
+
+
+def get_fulfilment(connection, order_id: int):
+    row = connection.execute(
+        f"""
+        SELECT {FULFILMENT_CASE} AS fulfilment_status, sh.carrier, sh.tracking_number, sh.shipped_at
+        FROM orders AS o
+        LEFT JOIN order_shipments AS sh ON sh.order_id = o.id
+        LEFT JOIN refund_requests AS r ON r.order_id = o.id
+        LEFT JOIN order_refunds AS f ON f.order_id = o.id
+        WHERE o.id = %s
+        """,
+        (order_id,),
+    ).fetchone()
+    status = row.pop("fulfilment_status")
+    return {"fulfilment_status": status, "shipment": row if status == "shipped" else None}
+
+
+@app.post("/merchant/orders/{order_id}/shipment", dependencies=[Depends(require_merchant)])
+def ship_order(order_id: int, body: ShipmentInput):
+    with get_connection() as connection:
+        order = connection.execute(
+            "SELECT id FROM orders WHERE id = %s FOR UPDATE", (order_id,),
+        ).fetchone()
+        if order is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        fulfilment = get_fulfilment(connection, order_id)
+        existing = fulfilment["shipment"]
+        if existing:
+            if any(existing[field] != value for field, value in body.model_dump().items()):
+                raise HTTPException(status_code=409, detail="This order already has different shipment details")
+            return existing
+        if fulfilment["fulfilment_status"] != "ready_to_ship":
+            raise HTTPException(status_code=409, detail="This order is not ready to ship")
+        return connection.execute(
+            """
+            INSERT INTO order_shipments (order_id, carrier, tracking_number)
+            VALUES (%s, %s, %s)
+            RETURNING carrier, tracking_number, shipped_at
+            """,
+            (order_id, body.carrier, body.tracking_number),
+        ).fetchone()
 
 
 @app.post("/merchant/orders/{order_id}/refund-request/decline", dependencies=[Depends(require_merchant)])

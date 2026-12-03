@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 import os
 from uuid import uuid4
 
@@ -25,7 +27,7 @@ import pytest
 )
 def test_invalid_order_is_rejected(order_test_client, payload):
     response = order_test_client.post(
-        "/checkout", json=payload, headers={"Idempotency-Key": str(uuid4())},
+        "/checkout", json=with_delivery(payload), headers={"Idempotency-Key": str(uuid4())},
     )
 
     assert response.status_code == 422

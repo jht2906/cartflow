@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 
 import secrets
 from uuid import uuid4
@@ -31,7 +33,7 @@ def test_merchant_filters_and_opens_old_pending_order(
     checkout = client.post(
         "/checkout",
         headers={"Idempotency-Key": str(uuid4())},
-        json={"items": [{"product_id": 1, "quantity": 2}]},
+        json=with_delivery({"items": [{"product_id": 1, "quantity": 2}]}),
     )
     assert checkout.status_code == 201
     order_id = checkout.json()["order_id"]

@@ -5,6 +5,7 @@ import type { CustomerOrder } from './customerOrders'
 import { getCustomerOrder, getCustomerOrderKey } from './customerOrders'
 import { refundRequestLabels } from './refundRequest'
 import { formatMoney } from './money'
+import DeliveryDetails from './DeliveryDetails'
 import './OrderPage.css'
 
 const statuses = {
@@ -163,6 +164,12 @@ export default function OrderPage({ orderId, customer }: { orderId: string; cust
             <p className="order-total"><strong>Total</strong><strong>{formatMoney(order.total_cents, order.currency)}</strong></p>
           </section>
         </>
+      )}
+      {order?.delivery_address && (
+        <section className="order-panel" aria-labelledby="delivery-heading">
+          <h2 id="delivery-heading">Delivery</h2>
+          <DeliveryDetails address={order.delivery_address} status={order.fulfilment_status} shipment={order.shipment} />
+        </section>
       )}
       {order?.refund_request && (
         <section className="order-panel" aria-labelledby="refund-request-heading">

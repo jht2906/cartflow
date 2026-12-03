@@ -39,7 +39,7 @@ def order_test_client(monkeypatch):
 
             connection.execute(
                 """
-                TRUNCATE TABLE merchant_journal, merchant_payouts, refund_requests, order_refunds, checkout_requests, order_items, orders, products, customer_sessions, customers
+                TRUNCATE TABLE order_shipments, merchant_journal, merchant_payouts, refund_requests, order_refunds, checkout_requests, order_items, orders, products, customer_sessions, customers
                 RESTART IDENTITY
                 """
             )
@@ -95,3 +95,15 @@ def stripe_checkout(monkeypatch):
     client = SimpleNamespace(v1=SimpleNamespace(checkout=SimpleNamespace(sessions=sessions)))
     monkeypatch.setattr(main.stripe, "StripeClient", lambda *args, **kwargs: client)
     return calls
+
+
+def with_delivery(payload):
+    return {
+        **payload,
+        "delivery_address": {
+            "recipient": "Sample Customer",
+            "line1": "1 Demo Street",
+            "line2": "",
+            "postal_code": "123456",
+        },
+    }

@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 import os
 from uuid import uuid4
 
@@ -11,10 +13,10 @@ def test_retry_does_not_create_another_order(order_test_client, stripe_checkout)
     }
 
     first = order_test_client.post(
-        "/checkout", json=payload, headers=headers,
+        "/checkout", json=with_delivery(payload), headers=headers,
     )
     second = order_test_client.post(
-        "/checkout", json=payload, headers=headers,
+        "/checkout", json=with_delivery(payload), headers=headers,
     )
 
     assert first.status_code == 201
@@ -31,11 +33,11 @@ def test_retry_does_not_create_another_order(order_test_client, stripe_checkout)
     changed = order_test_client.post(
         "/checkout",
         headers=headers,
-        json={
+        json=with_delivery({
             "items": [
                 {"product_id": 1, "quantity": 3},
             ]
-        },
+        }),
     )
 
     assert changed.status_code == 409

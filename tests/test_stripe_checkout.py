@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 import os
 
 import hashlib
@@ -41,7 +43,7 @@ def start_checkout(client, key):
     return client.post(
         "/checkout",
         headers={"Idempotency-Key": key},
-        json={"items": [{"product_id": 1, "quantity": 2}]},
+        json=with_delivery({"items": [{"product_id": 1, "quantity": 2}]}),
     )
 
 

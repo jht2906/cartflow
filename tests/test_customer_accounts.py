@@ -1,3 +1,5 @@
+from conftest import with_delivery
+
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -21,12 +23,12 @@ def test_new_checkout_requires_account_and_enforces_order_ownership(order_test_c
     key = str(uuid4())
     headers = {"Idempotency-Key": key}
     with TestClient(main.app) as owner, TestClient(main.app) as other:
-        assert owner.post("/checkout", headers=headers, json=PAYLOAD).status_code == 401
+        assert owner.post("/checkout", headers=headers, json=with_delivery(PAYLOAD)).status_code == 401
         assert owner.get("/account/orders").status_code == 401
         assert stripe_checkout == []
         account = signup(owner, "owner@example.com")
         signup(other, "other@example.com")
-        checkout = owner.post("/checkout", headers=headers, json=PAYLOAD)
+        checkout = owner.post("/checkout", headers=headers, json=with_delivery(PAYLOAD))
         assert checkout.status_code == 201
         order_id = checkout.json()["order_id"]
         path = f"/orders/{order_id}"
@@ -35,11 +37,11 @@ def test_new_checkout_requires_account_and_enforces_order_ownership(order_test_c
         assert owner.get(path).json()["can_request_refund"]
         assert [order["id"] for order in owner.get("/account/orders").json()["orders"]] == [order_id]
         assert other.get("/account/orders").json()["orders"] == []
-        assert other.post("/checkout", headers=headers, json=PAYLOAD).status_code == 409
+        assert other.post("/checkout", headers=headers, json=with_delivery(PAYLOAD)).status_code == 409
         assert other.post(
             "/checkout",
             headers={"Idempotency-Key": str(uuid4()), "Checkout-Customer-Id": str(account["id"])},
-            json=PAYLOAD,
+            json=with_delivery(PAYLOAD),
         ).status_code == 409
         assert other.get(path, headers={"Order-Access-Key": key}).status_code == 404
         assert other.post(
